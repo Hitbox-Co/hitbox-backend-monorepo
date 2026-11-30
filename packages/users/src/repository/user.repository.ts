@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Visibility } from '@hitbox/database';
+import type { Prisma } from '@hitbox/database';
+import { BUYER_ROLE_NAME } from '../constants/users.constant';
 import type { PrismaClient, User } from '@hitbox/database';
 
 /**
@@ -40,6 +42,23 @@ export interface UpdateProfileData {
     generalLocation?: string | undefined;
     profileVisibility?: Visibility | undefined;
 }
+
+/**
+ * "Another buyer", as the app's people search means it: an account with no
+ * internal or business standing. That excludes anyone who
+ *   - holds ANY live role assignment other than the buyer role (HitBox admins,
+ *     finance, support, engineers, artist and vendor staff, custom roles), even
+ *     if they also hold the buyer role, and
+ *   - has an artist profile.
+ * An account with no assignment at all still counts as a buyer: it is a plain
+ * sign-up that has not been given anything yet.
+ */
+export const BUYERS_ONLY: Prisma.UserWhereInput = {
+    roleAssignment_user: {
+        none: { revokedAt: null, role: { name: { not: BUYER_ROLE_NAME } } },
+    },
+    artists: { is: null },
+};
 
 /** `first` + `last` → `fullName`, or null when Clerk sent neither. */
 function composeFullName(first: string | null, last: string | null): string | null {
@@ -172,9 +191,10 @@ export class UserRepository {
         items: Pick<User, 'id' | 'handle' | 'fullName' | 'avatarUrl' | 'profileVisibility'>[];
         total: number;
     }> {
-        const where = {
+        const where: Prisma.UserWhereInput = {
             isActive: true,
             archivedAt: null,
+            ...BUYERS_ONLY,
             ...(params.excludeUserId && { id: { not: params.excludeUserId } }),
             OR: [
                 { handle: { contains: params.text, mode: 'insensitive' as const } },

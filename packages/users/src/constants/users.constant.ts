@@ -41,3 +41,10 @@ export const USERS_EVENTS = {
     /** A user row has been created or refreshed from the identity provider. */
     ACCOUNT_PROVISIONED: 'users.account.provisioned',
 } as const;
+
+/**
+ * The role every ordinary account holds (`DEFAULT_ACCOUNT_ROLE` in
+ * @hitbox/access-control, assigned at sign-up). Declared here, not imported,
+ * so users stays free of an access-control dependency.
+ */
+export const BUYER_ROLE_NAME = 'BUYER_COLLECTOR' as const;

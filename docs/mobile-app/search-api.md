@@ -54,7 +54,7 @@ Matching is **case-insensitive "contains"**, with no ranking or typo tolerance.
 |---|---|---|
 | `products` | the drop's `name` | public drops (`status = ACTIVE`, active, not archived), the same rule as [Discover](discover-api.md#step-1-is-the-drop-public). Newest first |
 | `artists` | the artist's `name` or `slug` (handle) | public, active, non-archived artists **with at least one public drop**. Most drops first, then name A–Z |
-| `users` | the collector's `handle` or `fullName` | active, non-deleted accounts. **Private profiles are included** (see `isPrivate`). The signed-in user is excluded. Name A–Z |
+| `users` | the collector's `handle` or `fullName` | **buyers only** (see below): active, non-deleted accounts. **Private profiles are included** (see `isPrivate`). The signed-in user is excluded. Name A–Z |
 
 ### Response: `type=all`
 
@@ -145,6 +145,24 @@ state. To draw a Follow button, call `GET /follows/users/:userId/followers` or
 the profile endpoint's `viewer.isFollowing`
 ([users-api.md](users-api.md)); to follow, use [follows-api.md](follows-api.md).
 
+### Who counts as a buyer
+
+The People section returns **other buyers only**. It never returns a HitBox admin, finance, support,
+engineering or any other staff account, an artist account, or anyone holding a custom role.
+
+| Account | In People results? |
+|---|---|
+| A plain collector (holds only the buyer role, `BUYER_COLLECTOR`) | Yes |
+| A new sign-up that has no role assigned yet | Yes |
+| Anyone holding **any other** live role, even if they also hold the buyer role | **No** |
+| Anyone with an artist profile | **No** |
+| A role that was revoked | Counts as not held: the account is judged on its remaining roles |
+| Deactivated or deleted accounts | **No** |
+
+The check is on the account, not on what the caller types, so searching `admin` or a staff member's
+exact name returns nothing for them. A person who is both a buyer and staff is treated as staff and
+stays hidden. An artist is found in the **Artists** section instead (`type=artists`).
+
 ---
 
 ## Walkthrough
@@ -185,6 +203,9 @@ the shared error format in [README.md](README.md#errors).
 - **Artists with no public drop do not appear**, even though their profile is
   public. The artist list reuses the Discover creators rule.
 - **Collectors have no relevance order**, only A–Z by full name.
+- **Buyers-only is decided by roles.** An account given a staff role (or an artist profile) later
+  disappears from People on the next search; one whose roles are all revoked reappears. There is no
+  separate "hide me from search" switch: a private profile is still findable by name.
 - **One market for prices.** Product prices follow `marketId` (or the default
   market); a drop not priced in the chosen market is hidden when `marketId` is
   sent, as in Discover.

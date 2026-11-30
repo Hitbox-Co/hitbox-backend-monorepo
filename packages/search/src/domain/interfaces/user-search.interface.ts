@@ -1,4 +1,4 @@
-/** One collector in the search results. Same identity fields as a follow-list row. */
+/** One buyer in the search results. Same identity fields as a follow-list row. */
 export interface SearchUserItem {
     id: string;
     handle: string | null;
@@ -27,6 +27,10 @@ export interface UserSearchResult {
  * pattern as discover's IProductDiscovery ← products).
  */
 export interface IUserSearch {
-    /** Active collectors whose handle or full name contains the text. */
+    /**
+     * Active **buyers** whose handle or full name contains the text. Never an
+     * internal HitBox account (admin, finance, support, engineer, ...) or any
+     * other role-holding or artist account: the implementation must exclude them.
+     */
     findUsers(query: UserSearchQuery): Promise<UserSearchResult>;
 }

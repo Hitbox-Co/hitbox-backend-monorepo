@@ -259,7 +259,8 @@ results. Throttled to 60 searches per minute per IP.
 
 `q` is required (1–100 characters, a leading `@` is ignored). Matching is a
 case-insensitive "contains" on drop name, artist name or handle, and collector
-handle or full name. Full shapes, rules and limitations:
+handle or full name. The collector section returns **buyers only**: never a HitBox admin or
+other role-holding or artist account. Full shapes, rules and limitations:
 **[mobile-app/search-api.md](mobile-app/search-api.md)**.
 
 ---
