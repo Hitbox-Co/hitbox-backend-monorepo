@@ -22,6 +22,14 @@ function detailRow(over: Record<string, unknown> = {}) {
         id: 'o1', publicCode: 'odr0abc', buyerId: 'buyer-1', status: 'SHIPPED',
         placedAt: at(1), paidAt: at(2), shippedAt: at(6), deliveredAt: null, quantity: 1,
         amount: dec('2499.00'), unitPrice: dec('2499.00'), currency: 'INR',
+        subtotalAmount: dec('2499.00'), taxAmount: dec('267.75'), shippingAmount: dec('0.00'),
+        discountAmount: dec('0.00'), refundedAmount: dec('0.00'),
+        lines: [{
+            id: 'l1', position: 1, quantity: 1, unitPrice: dec('2499.00'), subtotal: dec('2499.00'),
+            taxRate: dec('12'), taxAmount: dec('267.75'), shippingAmount: dec('0.00'), discountAmount: dec('0.00'),
+            lineTotal: dec('2499.00'), refundedAmount: dec('0.00'), snapshot: null,
+            variant: { label: 'M / Black' }, drop,
+        }],
         unitAssignedAt: at(4), claimId: null, claimedAt: null,
         drop,
         variant: { id: 'v1', label: 'M / Black', options: [
@@ -163,5 +171,46 @@ describe('POST /orders/:orderId/cancel', () => {
     it("someone else's order is a 404", async () => {
         const { service } = build();
         await expect(service.cancel('buyer-2', 'o1', {})).rejects.toMatchObject({ statusCode: 404 });
+    });
+});
+
+describe('GET /orders/:orderId: lines and totals', () => {
+    it('shows each line with its frozen price, tax and shipping, and the order totals as the sum', async () => {
+        const second = {
+            id: 'l2', position: 2, quantity: 2, unitPrice: dec('500.00'), subtotal: dec('1000.00'),
+            taxRate: dec('18'), taxAmount: dec('152.54'), shippingAmount: dec('60.00'), discountAmount: dec('0.00'),
+            lineTotal: dec('1060.00'), refundedAmount: dec('0.00'),
+            snapshot: { shipping: { providerName: 'Delhivery', rateId: 'r1' } },
+            variant: null, drop: { ...drop, id: 'drop-2', name: 'Poster', groupCode: 'KZ-PO' },
+        };
+        const base = detailRow();
+        const { service } = build({ detail: detailRow({
+            amount: dec('3559.00'), subtotalAmount: dec('3499.00'), taxAmount: dec('420.29'), shippingAmount: dec('60.00'),
+            lines: [...base.lines, second],
+        }) });
+        const d = await service.get('buyer-1', 'o1');
+
+        expect(d.lines).toHaveLength(2);
+        expect(d.lines[0]).toMatchObject({
+            position: 1, quantity: 1, variantLabel: 'M / Black', unitPrice: '2499.00', subtotal: '2499.00',
+            taxRate: '12.000', taxAmount: '267.75', shippingAmount: '0.00', lineTotal: '2499.00', shippingProvider: null,
+        });
+        expect(d.lines[1]).toMatchObject({
+            position: 2, quantity: 2, unitPrice: '500.00', subtotal: '1000.00', taxRate: '18.000', taxAmount: '152.54',
+            shippingAmount: '60.00', lineTotal: '1060.00', shippingProvider: 'Delhivery',
+            product: { name: 'Poster', imageUrl: 'https://cdn.example/drop-images/tee.png' },
+        });
+        expect(d.totals).toEqual({
+            subtotal: '3499.00', taxAmount: '420.29', shippingAmount: '60.00', discountAmount: '0.00',
+            totalAmount: '3559.00', refundedAmount: '0.00', currency: 'INR',
+        });
+        // The total is the lines' totals added up.
+        const sum = d.lines.reduce((n, l) => n + Math.round(Number(l.lineTotal) * 100), 0);
+        expect(sum).toBe(Math.round(Number(d.totals.totalAmount) * 100));
+    });
+
+    it('an order with no line rows has an empty list, not an error', async () => {
+        const { service } = build({ detail: detailRow({ lines: [] }) });
+        await expect(service.get('buyer-1', 'o1')).resolves.toMatchObject({ lines: [] });
     });
 });

@@ -33,8 +33,12 @@ import { OrderRepository } from './repository/order.repository';
 import { OrderWriteRepository } from './repository/order-write.repository';
 import { OrderService } from './service/order.service';
 import { CheckoutSweepService } from './service/checkout-sweep.service';
+import { ShippingConfigController } from './controller/shipping-config.controller';
+import { ShippingConfigRepository } from './repository/shipping-config.repository';
+import { ShippingConfigService } from './service/shipping-config.service';
 import { CartController } from './controller/cart.controller';
 import type { ICartCatalog } from './domain/interfaces/cart-catalog.interface';
+import type { ILineTaxQuoter } from './domain/interfaces/line-tax.interface';
 import { CartRepository } from './repository/cart.repository';
 import { CartService } from './service/cart.service';
 import type { CheckoutSweepResult } from './service/checkout-sweep.service';
@@ -73,6 +77,12 @@ export interface OrdersModuleDeps {
      * by the cart router; omit it and `createCartRouter` throws.
      */
     cartCatalog?: ICartCatalog;
+    /**
+     * The tax module's quoter. Checkout freezes each line's tax (rate, amount, HSN
+     * code) onto the order line with it. Without it, lines carry no tax snapshot and
+     * the invoice resolves the rate when it is issued, as before.
+     */
+    lineTax?: ILineTaxQuoter;
 }
 
 /** The claim event orders links back to the order. Matches @hitbox/claims. */
@@ -118,7 +128,7 @@ export interface OrdersModule {
 export function createOrdersModule(deps: OrdersModuleDeps): OrdersModule {
     const logger = createModuleLogger(ORDERS_MODULE);
     const orders = new OrderRepository(deps.prisma);
-    const writes = new OrderWriteRepository(deps.prisma);
+    const writes = new OrderWriteRepository(deps.prisma, { lineTax: deps.lineTax });
     const service = new OrderService({
         orders, writes, audit: deps.audit, eventBus: deps.eventBus, logger,
         returnWindowDays: deps.returnWindowDays ?? 10,
@@ -226,6 +236,29 @@ export function createOrdersModule(deps: OrdersModuleDeps): OrdersModule {
                 deps.guard.requirePermission(ORDER_READ_CAPABILITY),
                 controller.list,
             );
+
+            // ── Shipping setup (docs/orders/shipping-rates.md) ───────────────
+            // Warehouses and per-market shipping rates. Platform-wide staff only
+            // (`globalOnly`): a rate decides what every buyer is charged. Mounted
+            // before '/:orderId' so "shipping" is never read as an order id.
+            const shippingConfig = new ShippingConfigController(
+                new ShippingConfigService({
+                    config: new ShippingConfigRepository(deps.prisma),
+                    audit: deps.audit,
+                    logger,
+                }),
+                deps.resolveCaller,
+            );
+            const shippingRead = deps.guard.requirePermission(ORDER_READ_CAPABILITY, { globalOnly: true });
+            const shippingWrite = deps.guard.requirePermission(ORDER_WRITE_CAPABILITY, { globalOnly: true });
+            router.get('/shipping/warehouses', shippingRead, shippingConfig.listWarehouses);
+            router.post('/shipping/warehouses', shippingWrite, shippingConfig.createWarehouse);
+            router.patch('/shipping/warehouses/:id', shippingWrite, shippingConfig.updateWarehouse);
+            router.delete('/shipping/warehouses/:id', shippingWrite, shippingConfig.archiveWarehouse);
+            router.get('/shipping/rates', shippingRead, shippingConfig.listRates);
+            router.post('/shipping/rates', shippingWrite, shippingConfig.createRate);
+            router.patch('/shipping/rates/:id', shippingWrite, shippingConfig.updateRate);
+            router.delete('/shipping/rates/:id', shippingWrite, shippingConfig.archiveRate);
 
             // ── Packing: scan-to-assign (docs/orders/order-unit-assignment-api.md)
             // Static paths are mounted before '/:orderId' so they are not read

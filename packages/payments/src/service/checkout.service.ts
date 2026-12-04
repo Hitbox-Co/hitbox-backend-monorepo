@@ -50,7 +50,7 @@ export interface CheckoutServiceDeps {
     multiItemEnabled?: boolean | undefined;
 }
 
-/** Hitbox charges no shipping today; the quote says so explicitly. */
+/** Shipping when no rate applies to a line: free, and the quote says so explicitly. */
 const NO_SHIPPING = '0.00';
 
 /** A buyer's basket as the service works with it. */
@@ -333,7 +333,8 @@ export class CheckoutService {
                         unitPrice: sale.unitPrice,
                     });
             }
-            const shipping = new Prisma.Decimal(NO_SHIPPING);
+            // Shipping for this line's quantity, from the market's rates (zero if none applies).
+            const shipping = new Prisma.Decimal(sale.shippingAmount ?? NO_SHIPPING);
             const lineTax = new Prisma.Decimal(estimate?.taxAmount ?? '0.00');
             subtotal = subtotal.plus(lineSubtotal);
             taxTotal = taxTotal.plus(lineTax);
@@ -373,7 +374,8 @@ export class CheckoutService {
             taxType: firstEstimate?.taxType ?? null,
             taxRate: firstEstimate?.taxRate ?? '0.000',
             taxAmount: firstEstimate?.taxAmount ?? '0.00',
-            shippingAmount: NO_SHIPPING,
+            // Like the other top-level fields, the first line's.
+            shippingAmount: new Prisma.Decimal(first.shippingAmount ?? NO_SHIPPING).toFixed(2),
             totalAmount: total.toFixed(2),
             availability: blocked?.availability ?? 'IN_STOCK',
             unavailableReason: blocked?.unavailableReason ?? null,

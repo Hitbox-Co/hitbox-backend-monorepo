@@ -29,6 +29,8 @@ function build(opts: {
         drop: { findUnique: jest.fn(async () => product) },
         dropPrice: { findFirst: jest.fn(async () => price), findMany: jest.fn(async () => (price ? [{ marketId: 'm-in' }] : [])) },
         sku: { findMany: jest.fn(async () => (opts.sku === undefined ? [{ id: 'sku-1' }] : opts.sku)) },
+        warehouse: { findFirst: jest.fn(async () => null) },
+        shippingRate: { findMany: jest.fn(async () => []) },
         order: { create: jest.fn() },
         inventoryReservation: { create: jest.fn() },
         $transaction: jest.fn(),
@@ -109,7 +111,7 @@ describe('OrderLedgerAdapter.quoteSale', () => {
         const { adapter } = build();
         await expect(adapter.quoteSale({ productId: 'p1' })).resolves.toEqual({
             productId: 'p1', variantId: null, marketId: 'm-in', currency: 'INR', unitPrice: '2499.00',
-            availability: 'IN_STOCK', unavailableReason: null, availableUnits: 1,
+            availability: 'IN_STOCK', unavailableReason: null, availableUnits: 1, shippingAmount: '0.00',
         });
     });
 });

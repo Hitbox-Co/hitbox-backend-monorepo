@@ -80,6 +80,8 @@ function build(o: {
             ]),
         },
         sku: { findMany: jest.fn(async () => [{ id: 'sku-1' }]) },
+        warehouse: { findFirst: jest.fn(async () => null) },
+        shippingRate: { findMany: jest.fn(async () => []) },
     };
     return { repo: new OrderWriteRepository(prisma as never), prisma };
 }

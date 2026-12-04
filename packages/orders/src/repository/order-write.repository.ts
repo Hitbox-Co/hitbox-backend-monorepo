@@ -5,7 +5,14 @@ import { AppError } from '@hitbox/shared';
 import { BASKET_ERROR_CODES, ORDERS_ERROR_CODES } from '../constants/orders.constant';
 import { basketKey, normaliseBasket } from '../domain/checkout-key';
 import type { BasketLine } from '../domain/checkout-key';
+import type { ILineTaxQuoter, LineTaxSnapshot } from '../domain/interfaces/line-tax.interface';
 import { chooseMarket } from '../domain/market-resolution';
+import {
+    resolveShippingRate,
+    shippingForLine,
+    shippingSnapshotOf,
+} from '../domain/shipping-rate';
+import type { ShippingRateRow } from '../domain/shipping-rate';
 import { recordStatusChange } from './order-history';
 import { lockSku, unitTakenByAnotherOrder } from './sku-lock';
 
@@ -33,6 +40,8 @@ interface PurchasableProduct {
     isActive: boolean;
     archivedAt: Date | null;
     organizationId: string | null;
+    /** Drives category-level shipping rates. */
+    category: string | null;
     releaseStart: Date | null;
     releaseEnd: Date | null;
 }
@@ -74,6 +83,10 @@ export interface PlacedLine {
     quantity: number;
     unitPrice: Prisma.Decimal;
     subtotal: Prisma.Decimal;
+    /** The tax inside `subtotal`. */
+    taxAmount: Prisma.Decimal;
+    shippingAmount: Prisma.Decimal;
+    /** subtotal + shippingAmount. */
     lineTotal: Prisma.Decimal;
     costOfGoods: Prisma.Decimal | null;
     /** One held unit per quantity. */
@@ -102,6 +115,8 @@ export interface QuoteSaleResult {
     unavailableReason: 'NOT_PUBLISHED' | 'NOT_OPEN_YET' | 'CLOSED' | 'SOLD_OUT' | null;
     /** Free units right now, counted only up to the quantity asked about. */
     availableUnits: number;
+    /** What shipping costs for `quantity` units of this line (tax included), `0.00` if no rate applies. */
+    shippingAmount: Prisma.Decimal;
 }
 
 /** Why a drop cannot be bought right now, or null when its window is open. */
@@ -162,8 +177,52 @@ function availableSkuWhere(
     };
 }
 
+/** Collaborators that live in other modules, injected at bootstrap. All optional. */
+export interface OrderWriteRepositoryDeps {
+    /** Freezes each line's tax onto the order. Without it, lines carry no tax snapshot. */
+    lineTax?: ILineTaxQuoter | undefined;
+}
+
 export class OrderWriteRepository {
-    constructor(private readonly prisma: PrismaClient) { }
+    constructor(
+        private readonly prisma: PrismaClient,
+        private readonly deps: OrderWriteRepositoryDeps = {},
+    ) { }
+
+    /**
+     * The warehouse an organization's orders ship from, and the active shipping
+     * rates for a market, loaded once so every line of a basket is priced from the
+     * same picture. The warehouse is the organization's default, else the
+     * platform's default, else any active one the organization could use.
+     */
+    private async loadShippingContext(
+        organizationId: string | null,
+        marketId: string | null,
+    ): Promise<{ warehouseId: string | null; rates: ShippingRateRow[] }> {
+        if (!marketId) return { warehouseId: null, rates: [] };
+        const warehouse = await this.prisma.warehouse.findFirst({
+            where: {
+                isActive: true,
+                archivedAt: null,
+                OR: organizationId ? [{ organizationId }, { organizationId: null }] : [{ organizationId: null }],
+            },
+            // The organization's own before the platform's; a default before the rest.
+            orderBy: [
+                { organizationId: { sort: 'desc', nulls: 'last' } },
+                { isDefault: 'desc' },
+                { createdAt: 'asc' },
+            ],
+            select: { id: true },
+        });
+        const rows = await this.prisma.shippingRate.findMany({
+            where: { marketId, isActive: true, archivedAt: null },
+            select: {
+                id: true, marketId: true, warehouseId: true, providerName: true, productId: true,
+                category: true, amount: true, perUnit: true, priority: true,
+            },
+        });
+        return { warehouseId: warehouse?.id ?? null, rates: rows };
+    }
 
     /**
      * What a buyer would be quoted right now, with no side effects: no hold,
@@ -196,11 +255,22 @@ export class OrderWriteRepository {
             unitPrice: price.amount ?? new Prisma.Decimal(0),
         };
 
+        const wanted = Math.max(params.quantity ?? 1, 1);
+        // Shipping is part of the answer even when the drop is sold out or closed, so
+        // the screen can show the whole price next to "Sold out".
+        const shippingContext = await this.loadShippingContext(product.organizationId, price.marketId);
+        const shippingAmount = shippingForLine(
+            resolveShippingRate(shippingContext.rates, {
+                productId: product.id,
+                category: product.category,
+                warehouseId: shippingContext.warehouseId,
+            }),
+            wanted,
+        );
         const closed = saleWindowProblem(product, params.now);
         if (closed) {
-            return { ...base, availability: 'NOT_ON_SALE', unavailableReason: closed.reason, availableUnits: 0 };
+            return { ...base, availability: 'NOT_ON_SALE', unavailableReason: closed.reason, availableUnits: 0, shippingAmount };
         }
-        const wanted = Math.max(params.quantity ?? 1, 1);
         const free = await this.prisma.sku.findMany({
             where: availableSkuWhere(params, params.now),
             select: { id: true },
@@ -208,8 +278,8 @@ export class OrderWriteRepository {
         });
         // Asking for three with two free is "sold out" for that basket; the count says by how much.
         return free.length >= wanted
-            ? { ...base, availability: 'IN_STOCK', unavailableReason: null, availableUnits: free.length }
-            : { ...base, availability: 'SOLD_OUT', unavailableReason: 'SOLD_OUT', availableUnits: free.length };
+            ? { ...base, availability: 'IN_STOCK', unavailableReason: null, availableUnits: free.length, shippingAmount }
+            : { ...base, availability: 'SOLD_OUT', unavailableReason: 'SOLD_OUT', availableUnits: free.length, shippingAmount };
     }
 
     /** The drop, or a 404 when it is missing, switched off or archived. */
@@ -223,6 +293,7 @@ export class OrderWriteRepository {
                 isActive: true,
                 archivedAt: true,
                 organizationId: true,
+                category: true,
                 releaseStart: true,
                 releaseEnd: true,
             },
@@ -496,7 +567,51 @@ export class OrderWriteRepository {
             }),
         );
         const currency = priced[0]!.price.market.currency;
-        const amount = priced.reduce((sum, p) => sum.plus(p.lineTotal), new Prisma.Decimal(0));
+
+        // Tax and shipping are worked out NOW, per line, and frozen onto the line.
+        // Everything after this reads the snapshot, never the live rules, so a later
+        // price, tax or shipping change cannot touch an order that was placed.
+        const billing = params.billingAddressId
+            ? await this.prisma.address.findFirst({
+                where: { id: params.billingAddressId, userId: params.buyerId, isActive: true, archivedAt: null },
+                select: { countryCode: true, state: true },
+            })
+            : null;
+        const taxes: (LineTaxSnapshot | null)[] = this.deps.lineTax
+            ? await this.deps.lineTax.quoteLines({
+                countryCode: billing?.countryCode ?? null,
+                stateCode: billing?.state ?? null,
+                currency,
+                lines: priced.map((p) => ({
+                    productId: p.line.productId,
+                    unitPrice: p.unitPrice.toFixed(2),
+                    quantity: p.line.quantity,
+                })),
+            })
+            : priced.map(() => null);
+        const shippingContext = await this.loadShippingContext(organizationId, priced[0]!.price.marketId);
+
+        const finals = priced.map((p, index) => {
+            const tax = taxes[index] ?? null;
+            const rate = resolveShippingRate(shippingContext.rates, {
+                productId: p.line.productId,
+                category: products.get(p.line.productId)?.category ?? null,
+                warehouseId: shippingContext.warehouseId,
+            });
+            const shippingAmount = shippingForLine(rate, p.line.quantity);
+            return {
+                ...p,
+                tax,
+                rate,
+                shippingAmount,
+                // Tax is inside the subtotal; shipping is on top of it.
+                lineTotal: p.subtotal.plus(shippingAmount),
+            };
+        });
+        const amount = finals.reduce((sum, p) => sum.plus(p.lineTotal), new Prisma.Decimal(0));
+        const subtotalAmount = finals.reduce((sum, p) => sum.plus(p.subtotal), new Prisma.Decimal(0));
+        const taxAmount = finals.reduce((sum, p) => sum.plus(p.tax?.taxAmount ?? 0), new Prisma.Decimal(0));
+        const shippingTotal = finals.reduce((sum, p) => sum.plus(p.shippingAmount), new Prisma.Decimal(0));
         const totalUnits = basket.reduce((sum, l) => sum + l.quantity, 0);
         const expiresAt = new Date(params.now.getTime() + params.holdSeconds * 1000);
         const nowSql = params.now.toISOString();
@@ -504,7 +619,7 @@ export class OrderWriteRepository {
         try {
             return await this.prisma.$transaction(async (tx) => {
                 const orderId = randomUUID();
-                const first = priced[0]!;
+                const first = finals[0]!;
                 await tx.order.create({
                     data: {
                         id: orderId,
@@ -522,7 +637,9 @@ export class OrderWriteRepository {
                         marketId: first.price.marketId,
                         status: 'PENDING_PAYMENT',
                         amount,
-                        subtotalAmount: amount,
+                        subtotalAmount,
+                        taxAmount,
+                        shippingAmount: shippingTotal,
                         currency,
                         gateway: 'STRIPE',
                         termsAcceptedAt: params.termsAccepted ? params.now : null,
@@ -538,7 +655,7 @@ export class OrderWriteRepository {
                 });
 
                 const placed: PlacedLine[] = [];
-                for (const p of priced) {
+                for (const p of finals) {
                     const lineId = randomUUID();
                     await tx.orderLine.create({
                         data: {
@@ -550,8 +667,19 @@ export class OrderWriteRepository {
                             quantity: p.line.quantity,
                             unitPrice: p.unitPrice,
                             subtotal: p.subtotal,
+                            taxRate: p.tax ? new Prisma.Decimal(p.tax.taxRate) : new Prisma.Decimal(0),
+                            taxAmount: p.tax ? new Prisma.Decimal(p.tax.taxAmount) : new Prisma.Decimal(0),
+                            hsnCode: p.tax?.hsnCode ?? null,
+                            shippingAmount: p.shippingAmount,
                             lineTotal: p.lineTotal,
-                            snapshot: { marketId: p.price.marketId },
+                            warehouseId: p.rate ? shippingContext.warehouseId : null,
+                            snapshot: {
+                                marketId: p.price.marketId,
+                                tax: p.tax
+                                    ? { taxType: p.tax.taxType, configurationId: p.tax.configurationId }
+                                    : null,
+                                shipping: p.rate ? shippingSnapshotOf(p.rate, shippingContext.warehouseId) : null,
+                            } as unknown as Prisma.InputJsonValue,
                             createdAt: params.now,
                         },
                     });
@@ -616,6 +744,8 @@ export class OrderWriteRepository {
                         quantity: p.line.quantity,
                         unitPrice: p.unitPrice,
                         subtotal: p.subtotal,
+                        taxAmount: p.tax ? new Prisma.Decimal(p.tax.taxAmount) : new Prisma.Decimal(0),
+                        shippingAmount: p.shippingAmount,
                         lineTotal: p.lineTotal,
                         costOfGoods: p.price.costOfGoods,
                         skuIds: units.map((u) => u.id),
@@ -1247,6 +1377,10 @@ export class OrderWriteRepository {
                         productId: true,
                         quantity: true,
                         unitPrice: true,
+                        taxRate: true,
+                        hsnCode: true,
+                        shippingAmount: true,
+                        snapshot: true,
                         drop: { select: { name: true } },
                         units: { select: { skuId: true } },
                     },

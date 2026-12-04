@@ -33,6 +33,7 @@ model Organization {
   roleAssignments       RoleAssignment[]
   mediaAssets           MediaAsset[]
   orders                Order[]
+  warehouses            Warehouse[]
   paymentGatewayConfigs PaymentGatewayConfig[]
   royaltyRules          RoyaltyRule[]
   /// Royalties owed TO this organization (a brand deal), as distinct from the

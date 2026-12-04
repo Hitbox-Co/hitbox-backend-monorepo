@@ -85,8 +85,8 @@ the sticker price and already contains the tax, so
   "taxType": "GST",                     // GST | SALES_TAX | EXEMPT | null (no rate configured)
   "taxRate": "12.000",                  // percent
   "taxAmount": "267.75",                // the part of the price that is tax
-  "shippingAmount": "0.00",             // HitBox charges no shipping today
-  "totalAmount": "2499.00",             // exactly what the card is charged
+  "shippingAmount": "0.00",             // the market's shipping rate for this line, tax-free; "0.00" if none applies
+  "totalAmount": "2499.00",             // exactly what the card is charged (the whole basket, shipping included)
   "availability": "IN_STOCK",           // IN_STOCK | SOLD_OUT | NOT_ON_SALE
   "unavailableReason": null,            // NOT_PUBLISHED | NOT_OPEN_YET | CLOSED | SOLD_OUT; null when IN_STOCK
   "billingAddressRequired": false       // true: POST /checkout will refuse without a billing address
@@ -736,7 +736,7 @@ older app builds. `amount` is the order's grand total.
 
 **Quote.** `POST /checkout/quote` with `items` returns, besides the existing top-level fields
 (which describe the **first line**, one unit), `lines[]` (each: `unitPrice`, `quantity`,
-`lineSubtotal`, `taxType`, `taxRate`, `taxAmount`, `shippingAmount`, `lineTotal`, `availability`,
+`lineSubtotal`, `taxType`, `taxRate`, `taxAmount`, `shippingAmount` (from the shipping rate for the line and its quantity), `lineTotal` (`lineSubtotal + shippingAmount`), `availability`,
 `unavailableReason`) and `totals` (`subtotal`, `taxAmount`, `shippingAmount`, `discountAmount`,
 `totalAmount`). Tax is worked out **per line** on the line's whole price, then summed. `totalAmount`
 (top level and in `totals`) is the whole basket, and is what checkout charges. Every line is
@@ -767,8 +767,9 @@ equals the order total. A mismatch parks the payment for review and marks nothin
 - **A quote is a snapshot.** It does not hold a piece or lock the price or tax
   rate. The charge is whatever the price is at checkout; re-quote if the sheet
   stays open for long.
-- **No shipping charge.** `shippingAmount` is always `"0.00"` until shipping is
-  priced.
+- **Shipping comes from staff-set rates** ([../orders/shipping-rates.md](../orders/shipping-rates.md)).
+  With no rate for a line, `shippingAmount` is `"0.00"`. It is per market, not per destination, has no
+  weight or zone rules, and is not taxed.
 - **US sales tax is inside the price** (see
   [How the charge relates to the invoice](#how-the-charge-relates-to-the-invoice)).
 - **The billing rule depends on tax configuration.** If staff have not

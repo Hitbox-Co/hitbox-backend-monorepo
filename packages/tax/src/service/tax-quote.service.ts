@@ -26,6 +26,19 @@ export interface TaxEstimate {
     taxAmount: string;
     /** subtotal + taxAmount: always equal to the price (× quantity). */
     totalAmount: string;
+    /** The HSN code that applies, when a rate was found. */
+    hsnCode: string | null;
+    /** The TaxConfiguration row the rate came from, when one was found. */
+    configurationId: string | null;
+}
+
+/** One line's tax, frozen onto an order line. Matches `ILineTaxQuoter` in @hitbox/orders. */
+export interface LineTaxSnapshot {
+    taxType: TaxEstimate['taxType'];
+    taxRate: string;
+    taxAmount: string;
+    hsnCode: string | null;
+    configurationId: string | null;
 }
 
 /**
@@ -90,7 +103,44 @@ export class TaxQuoteService {
             subtotal: totals.subtotal,
             taxAmount: totals.taxAmount,
             totalAmount: totals.totalAmount,
+            hsnCode: configuration?.hsnCode ?? null,
+            configurationId: configuration?.id ?? null,
         };
+    }
+
+    /**
+     * The tax on each line of a basket, independently: every line is looked up at
+     * its own product's rate and split on its own whole price, so rounding happens
+     * once per line (as on the invoice). Orders stores these on the order lines at
+     * checkout so a later change to a rate never rewrites a placed order.
+     */
+    async quoteLines(input: {
+        countryCode: string | null;
+        stateCode: string | null;
+        currency: string;
+        lines: { productId: string; unitPrice: string; quantity: number }[];
+        at?: Date;
+    }): Promise<LineTaxSnapshot[]> {
+        return Promise.all(
+            input.lines.map(async (line) => {
+                const estimate = await this.estimate({
+                    productId: line.productId,
+                    countryCode: input.countryCode,
+                    stateCode: input.stateCode,
+                    currency: input.currency,
+                    unitPrice: line.unitPrice,
+                    quantity: line.quantity,
+                    ...(input.at ? { at: input.at } : {}),
+                });
+                return {
+                    taxType: estimate.taxType,
+                    taxRate: estimate.taxRate,
+                    taxAmount: estimate.taxAmount,
+                    hsnCode: estimate.hsnCode,
+                    configurationId: estimate.configurationId,
+                };
+            }),
+        );
     }
 
     /**

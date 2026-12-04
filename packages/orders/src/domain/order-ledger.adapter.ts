@@ -67,6 +67,8 @@ export class OrderLedgerAdapter {
                 quantity: l.quantity,
                 unitPrice: l.unitPrice.toFixed(2),
                 subtotal: l.subtotal.toFixed(2),
+                taxAmount: l.taxAmount.toFixed(2),
+                shippingAmount: l.shippingAmount.toFixed(2),
                 lineTotal: l.lineTotal.toFixed(2),
                 skuIds: l.skuIds,
                 reservationIds: l.reservationIds,
@@ -103,6 +105,8 @@ export class OrderLedgerAdapter {
             availability: quote.availability,
             unavailableReason: quote.unavailableReason,
             availableUnits: quote.availableUnits,
+            /** What shipping costs for the asked-for quantity, tax included. */
+            shippingAmount: quote.shippingAmount.toFixed(2),
         };
     }
 
@@ -274,6 +278,27 @@ function sumLineCosts(
 }
 
 /**
+ * The tax frozen onto an order line, if any. A snapshot counts only when a rate was
+ * actually found at checkout (a tax type is recorded); otherwise the invoice resolves
+ * the rate itself, and refuses if there is none.
+ */
+function taxSnapshotOf(line: {
+    taxRate: Prisma.Decimal;
+    hsnCode: string | null;
+    snapshot: Prisma.JsonValue;
+}) {
+    const snapshot = line.snapshot as { tax?: { taxType?: string | null; configurationId?: string | null } | null } | null;
+    const taxType = snapshot?.tax?.taxType;
+    if (taxType !== 'GST' && taxType !== 'SALES_TAX' && taxType !== 'EXEMPT') return null;
+    return {
+        taxType: taxType as 'GST' | 'SALES_TAX' | 'EXEMPT',
+        taxRate: line.taxRate.toFixed(3),
+        hsnCode: line.hsnCode,
+        configurationId: snapshot?.tax?.configurationId ?? null,
+    };
+}
+
+/**
  * Matches `IInvoiceableOrderSource` in @hitbox/tax.
  *
  * Kept separate from `OrderRevenueAdapter` because the two answer different
@@ -309,6 +334,9 @@ export class OrderInvoicingAdapter {
                 productName: line.drop.name,
                 quantity: line.quantity,
                 unitPrice: line.unitPrice.toFixed(2),
+                // The tax frozen at checkout. Absent on orders placed without a snapshot.
+                tax: taxSnapshotOf(line),
+                shippingAmount: line.shippingAmount.toFixed(2),
             })),
             currency: order.currency,
             status: order.status,

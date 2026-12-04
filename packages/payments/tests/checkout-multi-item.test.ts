@@ -274,3 +274,43 @@ describe('request validation', () => {
         ]);
     });
 });
+
+describe('quote: shipping per line', () => {
+    const shipped = { [P1]: { shippingAmount: '60.00' }, [P2]: { shippingAmount: '100.00' } };
+
+    it('shows each line its own shipping, adds it to the line total, and sums it into the basket', async () => {
+        const { service } = build({ sales: shipped });
+        const q = await service.quote({ items: twoItems.items } as never, 'buyer-1');
+
+        expect(q.lines[0]).toMatchObject({ lineSubtotal: '200.00', shippingAmount: '60.00', lineTotal: '260.00' });
+        expect(q.lines[1]).toMatchObject({ lineSubtotal: '250.50', shippingAmount: '100.00', lineTotal: '350.50' });
+        expect(q.totals).toMatchObject({ subtotal: '450.50', shippingAmount: '160.00', totalAmount: '610.50' });
+    });
+
+    it('the lines add up to the total, and shipping is not taxed again', async () => {
+        const { service } = build({ sales: shipped });
+        const q = await service.quote({ items: twoItems.items } as never, 'buyer-1');
+        const cents = (v: string) => Math.round(Number(v) * 100);
+        expect(q.lines.reduce((n, l) => n + cents(l.lineTotal), 0)).toBe(cents(q.totals.totalAmount));
+        expect(cents(q.totals.subtotal) + cents(q.totals.shippingAmount)).toBe(cents(q.totals.totalAmount));
+    });
+
+    it('the top-level shipping and total keep their meaning: first line shipping, whole-basket total', async () => {
+        const { service } = build({ sales: shipped });
+        const q = await service.quote({ items: twoItems.items } as never, 'buyer-1');
+        expect(q).toMatchObject({ shippingAmount: '60.00', totalAmount: '610.50' });
+    });
+
+    it('a line with no shipping rate is free, and a quote with none at all totals the goods only', async () => {
+        const { service } = build();
+        const q = await service.quote({ items: twoItems.items } as never, 'buyer-1');
+        expect(q.lines.map((l) => l.shippingAmount)).toEqual(['0.00', '0.00']);
+        expect(q.totals).toMatchObject({ shippingAmount: '0.00', totalAmount: '450.50' });
+    });
+
+    it('a single-item quote with shipping charges what checkout will charge', async () => {
+        const { service } = build({ sales: { [P1]: { shippingAmount: '45.00' } } });
+        const q = await service.quote({ productId: P1, quantity: 1 } as never, 'buyer-1');
+        expect(q).toMatchObject({ unitPrice: '100.00', shippingAmount: '45.00', totalAmount: '145.00' });
+    });
+});

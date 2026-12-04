@@ -428,6 +428,11 @@ export function bootstrap(): Bootstrapped {
     };
 
 
+    // One tax quoter for both checkout paths: payments' price quote, and orders'
+    // freezing of each line's tax onto the order. Built from the tax repository
+    // alone because the full tax module is constructed after both.
+    const taxQuoter = createTaxQuoter({ configurations: new TaxConfigurationRepository(prisma) });
+
     const ordersModule = createOrdersModule({
         prisma,
         eventBus,
@@ -443,6 +448,8 @@ export function bootstrap(): Bootstrapped {
         returnWindowDays: env.RETURN_WINDOW_DAYS,
         // The mobile cart's cards and availability (docs/mobile-app/cart-api.md).
         cartCatalog: productsModule.cards,
+        // Each order line's tax is frozen at checkout (docs/orders/multi-item-orders.md).
+        lineTax: taxQuoter,
     });
 
     /**
@@ -859,7 +866,7 @@ export function bootstrap(): Bootstrapped {
         // tax repository alone: the full tax module subscribes to payments'
         // events and is constructed after it.
         addresses: usersModule.addresses,
-        tax: createTaxQuoter({ configurations: new TaxConfigurationRepository(prisma) }),
+        tax: taxQuoter,
         webhookSigningSecret: env.STRIPE_WEBHOOK_SECRET,
         webhookToleranceSeconds: env.PAYMENT_WEBHOOK_TOLERANCE_SECONDS,
         holdSeconds: env.INVENTORY_HOLD_SECONDS,

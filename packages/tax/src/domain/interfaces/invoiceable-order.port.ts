@@ -20,6 +20,25 @@ export interface InvoiceableOrderLine {
     quantity: number;
     /** Per-unit price **including** tax, in the order's currency. */
     unitPrice: string;
+    /**
+     * The tax frozen onto the line when the order was placed. When present the
+     * invoice uses it as is and never looks the rate up again, so a later change to
+     * a tax rule cannot alter an invoice for an order already placed. Null/absent:
+     * the rate is resolved when the invoice is issued.
+     */
+    tax?: {
+        taxType: 'GST' | 'SALES_TAX' | 'EXEMPT';
+        /** Percent, e.g. "18.000". */
+        taxRate: string;
+        hsnCode: string | null;
+        /** The TaxConfiguration row it came from, for the audit trail. */
+        configurationId: string | null;
+    } | null;
+    /**
+     * Shipping charged for this line (on top of `quantity × unitPrice`), `"0.00"` for
+     * none. Printed as its own invoice line; shipping carries no tax here.
+     */
+    shippingAmount?: string;
 }
 
 export interface InvoiceableOrder {

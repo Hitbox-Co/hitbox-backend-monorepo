@@ -39,6 +39,10 @@ export interface PlacedOrderLine {
     quantity: number;
     unitPrice: string;
     subtotal: string;
+    /** The tax inside `subtotal`, frozen at checkout. */
+    taxAmount: string;
+    shippingAmount: string;
+    /** subtotal + shippingAmount. */
     lineTotal: string;
     /** One held unit per quantity. */
     skuIds: string[];
@@ -90,6 +94,8 @@ export interface QuotedSale {
     unavailableReason: 'NOT_PUBLISHED' | 'NOT_OPEN_YET' | 'CLOSED' | 'SOLD_OUT' | null;
     /** Free units right now, counted only up to the quantity asked about. */
     availableUnits: number;
+    /** Shipping for the quantity asked about, tax included. `"0.00"` when no rate applies. */
+    shippingAmount?: string;
 }
 
 export interface IOrderLedger {

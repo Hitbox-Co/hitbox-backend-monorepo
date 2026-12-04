@@ -1613,6 +1613,7 @@ model Market {
   users         User[]
   dropPrices DropPrice[]
   orders        Order[]
+  shippingRates ShippingRate[]
 }
 
 /// Maps an ISO country code to its market. `countryCode` is globally unique, so
@@ -1935,9 +1936,12 @@ model OrderLine {
   lineTotal      Decimal      @db.Decimal(12, 2)
   /// PROCESSED refunds against this line. Never above `lineTotal`.
   refundedAmount Decimal      @default(0) @db.Decimal(12, 2)
-  /// Warehouse the line ships from. No foreign key until warehouses exist.
+  /// Warehouse the line ships from, as it was when the order was placed.
   warehouseId    String?      @db.Uuid
-  /// What priced it: dropPriceId, shipping rule and provider, tax configuration id.
+  warehouse      Warehouse?   @relation(fields: [warehouseId], references: [id])
+  /// What priced it, frozen: the market, the tax (type, configuration id) and the
+  /// shipping rule (rate id, provider, per-unit or flat, unit amount). Later changes
+  /// to a price, tax rule or shipping rate never touch it.
   snapshot       Json?
   createdAt      DateTime
 
@@ -1945,6 +1949,74 @@ model OrderLine {
   units          OrderLineUnit[]
 
   @@unique([orderId, position])
+  @@index([productId])
+}
+
+/// A place orders ship from. A shipping rate and an order line can name one; an
+/// organization may have its own, and a row with no organization is the platform's.
+/// Archived (not deleted) so an old order's line still points at a real row.
+model Warehouse {
+  id             String         @id @db.Uuid
+  /// Human-readable record id (`whs…`). Unique, never a foreign key —
+  /// the uuid above stays the key. Written by the publicCode client extension.
+  publicCode     String?        @unique @db.VarChar(32)
+  name           String
+  /// Short stable code, e.g. "BLR-01". Unique.
+  code           String         @unique
+  /// ISO country the stock ships from.
+  countryCode    String         @db.VarChar(2)
+  /// Null = a platform warehouse available to every organization.
+  organizationId String?        @db.Uuid
+  organization   Organization?  @relation(fields: [organizationId], references: [id])
+  /// The warehouse an order line uses when nothing more specific applies: the
+  /// organization's default, else the platform's.
+  isDefault      Boolean        @default(false)
+  isActive       Boolean        @default(true)
+  archivedAt     DateTime?
+  createdAt      DateTime
+  updatedAt      DateTime
+
+  orderLines     OrderLine[]
+  shippingRates  ShippingRate[]
+
+  @@index([organizationId, isActive])
+}
+
+/// What it costs to ship one order line, by market. The most specific matching
+/// rate wins: a rate for the drop, then one for its category, then the market's
+/// general one; a rate tied to a warehouse beats one for any warehouse; then the
+/// highest `priority`. No matching rate means free shipping for that line.
+/// The amount charged is copied onto the order line, so editing a rate later
+/// never changes an order that was already placed.
+model ShippingRate {
+  id           String     @id @db.Uuid
+  /// Human-readable record id (`shr…`). Unique, never a foreign key —
+  /// the uuid above stays the key. Written by the publicCode client extension.
+  publicCode   String?    @unique @db.VarChar(32)
+  marketId     String     @db.Uuid
+  market       Market     @relation(fields: [marketId], references: [id])
+  /// Null = applies whichever warehouse the line ships from.
+  warehouseId  String?    @db.Uuid
+  warehouse    Warehouse? @relation(fields: [warehouseId], references: [id])
+  /// The carrier or service shown on the order, e.g. "Delhivery". Free text.
+  providerName String
+  /// Set: this drop only. Null: see `category`.
+  productId    String?    @db.Uuid
+  drop         Drop?      @relation(fields: [productId], references: [id])
+  /// Set (with no productId): every drop of this category (Drop.category, any case).
+  category     String?
+  /// In the market's currency, tax included, to two decimals.
+  amount       Decimal    @db.Decimal(12, 2)
+  /// True: `amount` is charged per unit of the line. False: once per line.
+  perUnit      Boolean    @default(false)
+  /// Breaks ties between rates of equal specificity. Higher wins.
+  priority     Int        @default(0)
+  isActive     Boolean    @default(true)
+  archivedAt   DateTime?
+  createdAt    DateTime
+  updatedAt    DateTime
+
+  @@index([marketId, isActive])
   @@index([productId])
 }
 
@@ -2207,6 +2279,7 @@ model Organization {
   roleAssignments       RoleAssignment[]
   mediaAssets           MediaAsset[]
   orders                Order[]
+  warehouses            Warehouse[]
   paymentGatewayConfigs PaymentGatewayConfig[]
   royaltyRules          RoyaltyRule[]
   /// Royalties owed TO this organization (a brand deal), as distinct from the
@@ -2703,6 +2776,7 @@ model Drop {
   evolutionRules   EvolutionRule[]
   orders           Order[]
   orderLines       OrderLine[]
+  shippingRates    ShippingRate[]
   royaltyRules     RoyaltyRule[]
   wishlistItems    WishlistItem[]
   cartItems        CartItem[]

@@ -51,7 +51,9 @@ function build(opts: {
                 (opts.drops[where.dropId]!.markets ?? ['m1']).map((marketId) => ({ marketId }))),
         },
         user: { findUnique: jest.fn(async () => ({ preferredMarketId: null })) },
-        address: { findMany: jest.fn(async () => []) },
+        address: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
+        warehouse: { findFirst: jest.fn(async () => null) },
+        shippingRate: { findMany: jest.fn(async () => []) },
         marketCountry: { findMany: jest.fn(async () => []) },
         market: { findFirst: jest.fn(async () => null) },
         $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => {

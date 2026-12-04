@@ -31,6 +31,7 @@ model Market {
   users         User[]
   dropPrices DropPrice[]
   orders        Order[]
+  shippingRates ShippingRate[]
 }
 
 /// Maps an ISO country code to its market. `countryCode` is globally unique, so

@@ -351,6 +351,40 @@ or not a number.
 { "data": BuyerOrderDetail }
 ```
 
+Besides the fields in [Shapes](#shapes), the detail carries every **line** of the order and the
+order **totals**. Each line shows the price, tax and shipping it was placed with, frozen at checkout
+(a later price, tax or shipping change never alters it):
+
+```jsonc
+{
+  "lines": [
+    {
+      "id": "…", "position": 1,
+      "product": { "id": "…", "name": "Kaze — Tour Poster", "code": "KZ-PO", "imageUrl": "https://…", "artistName": "Kaze" },
+      "variantLabel": null,
+      "quantity": 2,
+      "unitPrice": "1120.00",       // one unit, tax included
+      "subtotal": "2240.00",        // unitPrice × quantity, tax included
+      "taxRate": "12.000",          // percent
+      "taxAmount": "240.00",        // the tax inside subtotal
+      "shippingAmount": "60.00",    // on top of subtotal
+      "discountAmount": "0.00",
+      "lineTotal": "2300.00",       // subtotal + shippingAmount − discountAmount
+      "refundedAmount": "0.00",
+      "shippingProvider": "Delhivery"   // null when no shipping rate applied
+    }
+  ],
+  "totals": {
+    "subtotal": "2240.00", "taxAmount": "240.00", "shippingAmount": "60.00", "discountAmount": "0.00",
+    "totalAmount": "2300.00",        // what the card was charged: the sum of the lineTotals
+    "refundedAmount": "0.00", "currency": "INR"
+  }
+}
+```
+
+`lines` is empty for an order that has no line rows. The top-level `product`, `quantity`, `amount`
+and `unitPrice` still describe the first line, for older app builds.
+
 Errors: `404 ORDERS_NOT_FOUND` (no such order, or not yours).
 
 ### `GET /api/v1/orders/:orderId/tracking`

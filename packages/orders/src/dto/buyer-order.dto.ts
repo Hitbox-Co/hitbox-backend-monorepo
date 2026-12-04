@@ -113,6 +113,47 @@ export interface BuyerOrderRefund {
     failed: boolean;
 }
 
+/** One line of the order, with the price, tax and shipping it was placed with (frozen at checkout). */
+export interface BuyerOrderLine {
+    id: string;
+    /** 1-based order of the line. */
+    position: number;
+    product: BuyerOrderProduct;
+    /** e.g. "M / Black". Null for a drop without variants. */
+    variantLabel: string | null;
+    quantity: number;
+    /** One unit, tax included. */
+    unitPrice: string;
+    /** `unitPrice × quantity`, tax included. */
+    subtotal: string;
+    /** Percent, e.g. "18.000". `"0.000"` when no tax was recorded for the line. */
+    taxRate: string;
+    /** The tax contained in `subtotal`. */
+    taxAmount: string;
+    shippingAmount: string;
+    discountAmount: string;
+    /** `subtotal + shippingAmount − discountAmount`: what this line cost. */
+    lineTotal: string;
+    /** Processed refunds against this line. */
+    refundedAmount: string;
+    /** The carrier chosen for the line, when a shipping rate applied. */
+    shippingProvider: string | null;
+}
+
+/** The order's money, as the sum of its lines. */
+export interface BuyerOrderTotals {
+    /** Sum of the lines' tax-inclusive prices. */
+    subtotal: string;
+    /** Tax contained in the subtotal. */
+    taxAmount: string;
+    shippingAmount: string;
+    discountAmount: string;
+    /** `subtotal + shipping − discount`: what the card was charged. */
+    totalAmount: string;
+    refundedAmount: string;
+    currency: string;
+}
+
 export interface BuyerOrderActions {
     /** Unpaid → `POST /orders/:orderId/cancel`. */
     canCancel: boolean;
@@ -156,6 +197,9 @@ export interface BuyerOrderDetail extends Omit<BuyerOrderListItem, 'tracking' | 
         claimedAt: string | null;
     } | null;
     unitPrice: string;
+    /** Every line of the order. Newest orders have one or more; see `totals` for the sums. */
+    lines: BuyerOrderLine[];
+    totals: BuyerOrderTotals;
     shippingAddress: BuyerAddress | null;
     billingAddress: BuyerAddress | null;
     payment: {

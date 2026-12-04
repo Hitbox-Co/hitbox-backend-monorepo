@@ -32,18 +32,20 @@ function build(order: InvoiceableOrder, configs: Record<string, ReturnType<typeo
         }),
     };
     const publish = jest.fn();
+    const findCandidates = jest.fn(async (t: { productId: string }) => configs[t.productId] ?? []);
+    const record = jest.fn(async () => undefined);
     const service = new InvoiceService({
         invoices: invoices as never,
-        configurations: { findCandidates: jest.fn(async (t: { productId: string }) => configs[t.productId] ?? []) } as never,
+        configurations: { findCandidates } as never,
         orders: { findById: jest.fn(async () => order) },
         storage: null,
         renderer: {} as never,
         suppliers: new Map([['IN', { countryCode: 'IN', legalName: 'HitBox Pvt Ltd', addressLines: ['Bengaluru'], gstin: '29ABCDE1234F1Z5' }]]),
         eventBus: { publish } as never,
-        audit: { record: jest.fn(async () => undefined) } as never,
+        audit: { record } as never,
         logger: silentLogger,
     });
-    return { service, invoices, get built() { return built!; }, publish };
+    return { service, invoices, get built() { return built!; }, publish, findCandidates, record };
 }
 
 describe('InvoiceService.issueForOrder: multi-line orders', () => {
@@ -134,5 +136,140 @@ describe('InvoiceService.issueForOrder: single-item orders are unchanged', () =>
         const t = build({ ...baseOrder, lines: [] }, { 'p-tee': [config('c2', 'p-tee', '12', '6109')] });
         await t.service.issueForOrder({ orderId: 'o1' } as never);
         expect(t.built.lines).toHaveLength(1);
+    });
+});
+
+/**
+ * Phase 2: an order line carries the tax frozen at checkout, and the shipping it was
+ * charged. The invoice uses both as they were, whatever the rules say today.
+ */
+describe('InvoiceService.issueForOrder: tax frozen on the line', () => {
+    const snapshot = (taxRate: string, hsnCode: string, configurationId: string) => ({
+        taxType: 'GST' as const, taxRate, hsnCode, configurationId,
+    });
+    const frozen: InvoiceableOrder = {
+        ...baseOrder,
+        amount: '4739.00',
+        lines: [
+            { productId: 'p-poster', skuId: null, productName: 'Poster', quantity: 2, unitPrice: '1120.00', tax: snapshot('12.000', '4911', 'cfg-12'), shippingAmount: '0.00' },
+            { productId: 'p-tee', skuId: 'sku-9', productName: 'Tee', quantity: 1, unitPrice: '2499.00', tax: snapshot('18.000', '6109', 'cfg-18'), shippingAmount: '0.00' },
+        ],
+    };
+
+    it('never looks the rate up again when every line has a snapshot', async () => {
+        const t = build(frozen, {});
+        await t.service.issueForOrder({ orderId: 'o1' } as never);
+        expect(t.findCandidates).not.toHaveBeenCalled();
+        expect(t.built.lines).toHaveLength(2);
+    });
+
+    it('uses the rate and HSN code frozen at checkout, even if the live rule has since changed', async () => {
+        // Today's rules say 28% and a different HSN code. The invoice must not care.
+        const t = build(frozen, {
+            'p-poster': [config('new', 'p-poster', '28', '0000')],
+            'p-tee': [config('new2', 'p-tee', '28', '0000')],
+        });
+        await t.service.issueForOrder({ orderId: 'o1' } as never);
+
+        const [poster, tee] = t.built.lines;
+        expect(String(poster!.taxRate)).toBe('12.000');
+        expect(poster!.hsnCode).toBe('4911');
+        expect(poster!.taxAmount).toBe('240.00');
+        expect(String(tee!.taxRate)).toBe('18.000');
+        expect(tee!.hsnCode).toBe('6109');
+        expect(tee!.taxAmount).toBe('381.20');
+        expect(t.built.invoice.totalAmount).toBe('4739.00');
+    });
+
+    it('records the frozen tax rule in the audit trail', async () => {
+        const t = build(frozen, {});
+        await t.service.issueForOrder({ orderId: 'o1' } as never);
+        expect(t.record).toHaveBeenCalledWith(expect.objectContaining({
+            metadata: expect.objectContaining({ taxConfigurationId: 'cfg-12' }),
+        }));
+        expect(t.built.invoice.taxType).toBe('GST');
+    });
+
+    it('a line without a snapshot is resolved now; the others keep theirs', async () => {
+        const mixed: InvoiceableOrder = {
+            ...frozen,
+            lines: [frozen.lines![0]!, { productId: 'p-tee', skuId: null, productName: 'Tee', quantity: 1, unitPrice: '2499.00', tax: null }],
+        };
+        const t = build(mixed, { 'p-tee': [config('c2', 'p-tee', '18', '6109')] });
+        await t.service.issueForOrder({ orderId: 'o1' } as never);
+
+        expect(t.findCandidates).toHaveBeenCalledTimes(1);
+        expect(t.findCandidates).toHaveBeenCalledWith(expect.objectContaining({ productId: 'p-tee' }));
+        expect(String(t.built.lines[0]!.taxRate)).toBe('12.000');
+        expect(String(t.built.lines[1]!.taxRate)).toBe('18.000');
+    });
+
+    it('an order with no snapshot and no configured rate is still refused', async () => {
+        const noSnapshot: InvoiceableOrder = {
+            ...frozen, lines: [{ productId: 'p-tee', skuId: null, productName: 'Tee', quantity: 1, unitPrice: '2499.00', tax: null }],
+        };
+        const t = build(noSnapshot, {});
+        await expect(t.service.issueForOrder({ orderId: 'o1' } as never)).rejects.toMatchObject({ code: 'TAX_NO_CONFIGURATION' });
+    });
+});
+
+describe('InvoiceService.issueForOrder: shipping on the invoice', () => {
+    const withShipping: InvoiceableOrder = {
+        ...baseOrder,
+        // goods 2 x 1120.00 + 2499.00 = 4739.00, plus shipping 60.00 + 100.00 = 160.00
+        amount: '4899.00',
+        lines: [
+            { productId: 'p-poster', skuId: null, productName: 'Poster', quantity: 2, unitPrice: '1120.00', shippingAmount: '60.00',
+                tax: { taxType: 'GST', taxRate: '12.000', hsnCode: '4911', configurationId: 'cfg-12' } },
+            { productId: 'p-tee', skuId: 'sku-9', productName: 'Tee', quantity: 1, unitPrice: '2499.00', shippingAmount: '100.00',
+                tax: { taxType: 'GST', taxRate: '18.000', hsnCode: '6109', configurationId: 'cfg-18' } },
+        ],
+    };
+
+    it('prints each line shipping as its own line, and goods and shipping together are what was charged', async () => {
+        const t = build(withShipping, {});
+        await t.service.issueForOrder({ orderId: 'o1' } as never);
+
+        expect(t.built.lines.map((l) => l.description)).toEqual([
+            'Poster', 'Shipping: Poster', 'Tee', 'Shipping: Tee',
+        ]);
+        expect(t.built.invoice.totalAmount).toBe('4899.00');
+        const cents = (v: string) => Math.round(Number(v) * 100);
+        expect(t.built.lines.reduce((n, l) => n + cents(l.lineTotal), 0)).toBe(cents('4899.00'));
+    });
+
+    it('shipping carries no tax: it adds to the total but not to the tax', async () => {
+        const t = build(withShipping, {});
+        await t.service.issueForOrder({ orderId: 'o1' } as never);
+
+        const [, shipPoster, , shipTee] = t.built.lines;
+        expect(shipPoster).toMatchObject({ quantity: 1, lineTotal: '60.00', taxAmount: '0.00', productId: 'p-poster' });
+        expect(String(shipPoster!.taxRate)).toBe('0.000');
+        expect(shipTee).toMatchObject({ lineTotal: '100.00', taxAmount: '0.00' });
+        // The tax is exactly the goods tax: 240.00 + 381.20.
+        expect(t.built.invoice.taxAmount).toBe('621.20');
+    });
+
+    it('a line with no shipping prints no shipping line', async () => {
+        const noShip: InvoiceableOrder = {
+            ...withShipping, amount: '4739.00',
+            lines: withShipping.lines!.map((l) => ({ ...l, shippingAmount: '0.00' })),
+        };
+        const t = build(noShip, {});
+        await t.service.issueForOrder({ orderId: 'o1' } as never);
+        expect(t.built.lines.map((l) => l.description)).toEqual(['Poster', 'Tee']);
+    });
+
+    it('a single order line with shipping: the goods line and one shipping line', async () => {
+        const single: InvoiceableOrder = {
+            ...baseOrder, amount: '2300.00',
+            lines: [{ productId: 'p-tee', skuId: null, productName: 'Tee', quantity: 1, unitPrice: '2240.00', shippingAmount: '60.00',
+                tax: { taxType: 'GST', taxRate: '12.000', hsnCode: '6109', configurationId: 'cfg-12' } }],
+        };
+        const t = build(single, {});
+        await t.service.issueForOrder({ orderId: 'o1' } as never);
+        expect(t.built.lines).toHaveLength(2);
+        expect(t.built.invoice.totalAmount).toBe('2300.00');
+        expect(t.built.invoice.taxAmount).toBe('240.00');
     });
 });

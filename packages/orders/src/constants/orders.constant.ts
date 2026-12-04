@@ -96,3 +96,14 @@ export const BASKET_ERROR_CODES = {
     /** More than one line or unit was sent but multi-item checkout is not switched on. */
     MULTI_ITEM_DISABLED: 'ORDERS_MULTI_ITEM_DISABLED',
 } as const;
+
+// ── Shipping configuration (docs/orders/shipping-rates.md) ──────────────────
+
+export const SHIPPING_ERROR_CODES = {
+    WAREHOUSE_NOT_FOUND: 'ORDERS_WAREHOUSE_NOT_FOUND',
+    /** Warehouse codes are unique, archived ones included. */
+    WAREHOUSE_CODE_TAKEN: 'ORDERS_WAREHOUSE_CODE_TAKEN',
+    RATE_NOT_FOUND: 'ORDERS_SHIPPING_RATE_NOT_FOUND',
+    /** A market, drop, warehouse or organization named in the body does not exist. */
+    REFERENCE_NOT_FOUND: 'ORDERS_SHIPPING_REFERENCE_NOT_FOUND',
+} as const;

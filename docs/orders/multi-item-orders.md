@@ -3,13 +3,13 @@
 One order can hold several lines, and one payment pays for all of them. This is
 the design, what is built, what is switched off, and how to roll it out.
 
-> **Status.** Phase 1 (schema, checkout, stock holds, Stripe, cart, invoice, cost
-> of goods) is built. Multi-item checkout is **off by default**
+> **Status.** Phases 1 and 2 are built: schema, checkout, stock holds, Stripe, cart,
+> **per-line tax and shipping frozen at checkout, warehouses and shipping rates (with a staff
+> API), and invoices built from the frozen lines**. Multi-item checkout is **off by default**
 > (`MULTI_ITEM_CHECKOUT_ENABLED=false`) because packing, shipping and the NFC claim
-> still work one unit per order. Tax and shipping snapshots (phase 2), line-level
-> refunds (phase 3), per-unit fulfilment, claims, royalties and dashboards (phase 4)
-> and the mobile app (phase 5) are **not built yet**. Do not switch the flag on
-> before phase 4 is deployed, or a multi-unit order can be paid for and not shipped.
+> still work one unit per order. Line-level refunds (phase 3), per-unit fulfilment, claims,
+> royalties and dashboards (phase 4) and the mobile app (phase 5) are **not built yet**. Do not
+> switch the flag on before phase 4 is deployed, or a multi-unit order can be paid for and not shipped.
 
 ---
 
@@ -39,9 +39,8 @@ Order.taxAmount, shippingAmount, discountAmount = Σ of the lines
 Order.refundedAmount  = Σ of processed refunds  (never above amount)
 ```
 
-In phase 1 the tax, shipping and discount columns are `0` on new orders (tax is still
-worked out on the invoice, shipping is not charged, there is no discount engine).
-They exist now so phases 2 and 3 do not need a second migration of the same table.
+Tax and shipping are filled in at checkout (see [below](#tax-and-shipping-are-frozen-at-checkout)).
+`discountAmount` is always `0`: there is no discount engine, only the column.
 
 The old single-item columns on `Order` (`productId`, `variantId`, `skuId`, `quantity`,
 `unitPrice`) **stay**. For a new order they mirror the first line (`quantity` is the
@@ -58,6 +57,9 @@ in a later release, once nothing reads them.
 | `Order` | `subtotalAmount`, `taxAmount`, `shippingAmount`, `discountAmount`, `refundedAmount`, `checkoutKey` (basket fingerprint), `clientRequestKey` (unique per buyer) |
 | `InventoryReservation` | `orderLineId` |
 | `CartItem` | `quantity` (default 1) |
+| `Warehouse` (new, phase 2) | A place orders ship from. Per organization or platform-wide; one default each |
+| `ShippingRate` (new, phase 2) | What shipping costs, per market, aimed at a drop, a category or the whole market |
+| `OrderLine.warehouseId` | The warehouse the line ships from (foreign key since phase 2) |
 
 ---
 
@@ -142,6 +144,29 @@ check is skipped.
 
 ---
 
+## Tax and shipping are frozen at checkout
+
+When the order is placed, **each line** gets its own tax and shipping, copied onto the line:
+
+| On the line | From | Frozen as |
+|---|---|---|
+| `taxRate`, `taxAmount`, `hsnCode` | the tax module's quoter, at the billing address's country and state (or the currency's fallback country), on the line's whole price | columns, plus `snapshot.tax` (tax type and the id of the rule used) |
+| `shippingAmount`, `warehouseId` | the market's [shipping rate](shipping-rates.md) for that line | columns, plus `snapshot.shipping` (rate id, carrier, warehouse, per-unit flag, rate amount) |
+
+The order's `subtotalAmount`, `taxAmount` and `shippingAmount` are the sums of the lines, and
+`amount` (the single charge) is `Σ (subtotal + shipping)`. **Tax is inside the price, so it never
+changes the total; shipping is on top of it.**
+
+Because the lines hold their own copy, **a later change to a drop's price, a tax rate, an HSN code
+or a shipping rate cannot alter an order that was already placed**, its invoice, or a refund against it.
+A line placed when no tax rate was configured stores a zero rate and no rule id; its invoice then
+resolves the rate when it is issued (and refuses if there still is none), as before.
+
+The quote (`POST /checkout/quote`) shows the same per-line tax and shipping, so quote, charge and
+invoice agree.
+
+---
+
 ## 3. Cart
 
 `CartItem` has a `quantity`. `POST /cart` accepts `quantity` (default 1);
@@ -155,11 +180,14 @@ removes only the paid lines' cart rows.
 ## 4. Invoice and cost of goods
 
 - **Invoice.** `InvoiceService.issueForOrder` builds **one invoice with one line per order
-  line**, each taxed at the rate and HSN code in force for its own product. The invoice total
-  equals the order amount; if it ever differs, an error is logged and the invoice is still
-  issued (a statutory invoice must not be blocked). A legacy order with no line rows falls
-  back to one line from the old columns. Until phase 2 the rate is resolved at issue time;
-  phase 2 snapshots it on each line at checkout.
+  line**, each taxed at the rate and HSN code **frozen on that line at checkout** (the rate is not
+  looked up again, so a later rule change cannot alter it). Each line's shipping is printed as its own
+  line, `Shipping: <product>`, untaxed. The invoice header's tax type and the audit entry follow the
+  first line. A line with no tax snapshot has its rate resolved at issue time, as before, and the
+  invoice is refused if none is configured. The invoice total equals the order amount; if it ever
+  differs, an error is logged and the invoice is still issued (a statutory invoice must not be
+  blocked). A legacy order with no line rows falls back to one line from the old columns. There is no
+  discount line: discounts are not supported.
 - **Cost of goods.** For an order with more than one line, the revenue snapshot sums each
   line's cost (that line's drop, in the order's market) instead of costing the whole order as
   the first product. Royalty accrual is still per order and still keyed on the first line's
@@ -169,18 +197,22 @@ removes only the paid lines' cart rows.
 
 ## 5. Rolling it out
 
-1. **Apply the migration** `packages/shared/database/prisma/migrations/20261204100000_order_lines`
-   (`pnpm db:deploy`). It creates the tables and columns, then **backfills** one `OrderLine`
+1. **Apply the migrations** `20261204100000_order_lines` and `20261204110000_shipping_and_warehouses`
+   (in `packages/shared/database/prisma/migrations`, `pnpm db:deploy`). The second only creates the
+   `Warehouse` and `ShippingRate` tables and the line's warehouse link.
+   The first creates the tables and columns, then **backfills** one `OrderLine`
    (and one `OrderLineUnit` where the order owns a unit) per existing order, links existing
    holds to their line, and carries already-processed refunds onto `refundedAmount`.
-   It was generated with `prisma migrate diff` and has **not** been run against a database
+   Both were generated with `prisma migrate diff` and have **not** been run against a database
    here. Rehearse it on a scratch database or a Neon branch first and check: one line per
    order, `Order.subtotalAmount = amount`, and line totals equal order amounts.
    Backfilled rows have a `NULL` `publicCode`.
 2. **Deploy the backend** with the flag off. Existing app builds are unaffected: a single
    line of one unit works exactly as before (old body shape, old response fields).
-3. **Deploy phases 2 to 4**, then set `MULTI_ITEM_CHECKOUT_ENABLED=true`.
-4. Ship the app update (phase 5).
+3. **Set up shipping** (optional): create a warehouse and rates through the
+   [staff API](shipping-rates.md). With none, every line ships free.
+4. **Deploy phases 3 and 4**, then set `MULTI_ITEM_CHECKOUT_ENABLED=true`.
+5. Ship the app update (phase 5).
 
 Environment:
 
@@ -195,7 +227,7 @@ Environment:
 
 | Phase | Missing |
 |---|---|
-| 2 | Per-line tax and shipping **snapshots** taken at checkout (`taxRate/taxAmount/hsnCode/shippingAmount`), warehouse and shipping-rate tables and admin screens, invoice built from the snapshots, shipping shown on the invoice |
+| 2 (rest) | An admin **screen** for warehouses and rates (the API exists); tax on shipping; discounts; weight- or zone-based rates; carrier integration |
 | 3 | Line-level refunds: `RefundRequest.orderLineId`, per-line and per-order refundable balances with an atomic cap, aggregate sync with Stripe refunds, partial-order refund status |
 | 4 | Packing a unit at a time (`/orders/:id/units`), shipping only when every unit is assigned, NFC claim and delivery per unit, royalty accrual per line, dashboard and artist-insights queries reading `OrderLine` |
 | 5 | The mobile app: cart checkout with `items`, per-line display, resume, per-line refund |

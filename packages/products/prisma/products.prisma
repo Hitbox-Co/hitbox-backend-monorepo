@@ -91,6 +91,7 @@ model Drop {
   evolutionRules   EvolutionRule[]
   orders           Order[]
   orderLines       OrderLine[]
+  shippingRates    ShippingRate[]
   royaltyRules     RoyaltyRule[]
   wishlistItems    WishlistItem[]
   cartItems        CartItem[]

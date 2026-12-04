@@ -125,8 +125,12 @@ export class InvoiceService {
                 unitPrice: order.unitPrice,
             }];
 
-        const configurations = new Map<string, NonNullable<ReturnType<typeof resolveTaxConfiguration>>>();
-        for (const productId of new Set(sourceLines.map((l) => l.productId))) {
+        // Lines that carry a tax snapshot use it as it was frozen at checkout. Only a
+        // line without one (an order placed before snapshots, or with no rate then)
+        // has its rate resolved now, at issue time.
+        type Resolved = NonNullable<ReturnType<typeof resolveTaxConfiguration>>;
+        const configurations = new Map<string, Resolved>();
+        for (const productId of new Set(sourceLines.filter((l) => !l.tax).map((l) => l.productId))) {
             const resolved = resolveTaxConfiguration(
                 (
                     await this.deps.configurations.findCandidates({ productId, countryCode, stateCode })
@@ -155,26 +159,60 @@ export class InvoiceService {
             }
             configurations.set(productId, resolved);
         }
+
+        // What each line is taxed at: its snapshot, else the rate just resolved.
+        const taxOf = (line: (typeof sourceLines)[number]) => {
+            if (line.tax) {
+                return {
+                    taxType: line.tax.taxType,
+                    taxRate: line.tax.taxRate,
+                    hsnCode: line.tax.hsnCode,
+                    sacCode: null as string | null,
+                    configurationId: line.tax.configurationId,
+                };
+            }
+            const configured = configurations.get(line.productId)!;
+            return {
+                taxType: configured.taxType as 'GST' | 'SALES_TAX' | 'EXEMPT',
+                taxRate: configured.taxRate,
+                hsnCode: configured.hsnCode,
+                sacCode: configured.sacCode,
+                configurationId: configured.id,
+            };
+        };
         // The document header (tax type, audit trail) follows the first line.
-        const configuration = configurations.get(sourceLines[0]!.productId)!;
+        const configuration = taxOf(sourceLines[0]!);
 
         // The order price already contains the tax: the invoice splits it, it does
-        // not add to it, so the total is exactly what the buyer was charged.
-        const totals = calculateInclusiveInvoice(
-            sourceLines.map((line) => {
-                const lineConfiguration = configurations.get(line.productId)!;
-                return {
-                    description: line.productName,
+        // not add to it, so the total is exactly what the buyer was charged. Shipping
+        // is charged on top and shown as its own line, untaxed.
+        const taxLines = sourceLines.flatMap((line) => {
+            const lineTax = taxOf(line);
+            const goods = {
+                description: line.productName,
+                productId: line.productId,
+                skuId: line.skuId,
+                hsnCode: lineTax.hsnCode,
+                sacCode: lineTax.sacCode,
+                quantity: line.quantity,
+                unitPrice: line.unitPrice,
+                taxRate: lineTax.taxRate,
+            };
+            const shipping = line.shippingAmount && Number(line.shippingAmount) > 0
+                ? [{
+                    description: `Shipping: ${line.productName}`,
                     productId: line.productId,
-                    skuId: line.skuId,
-                    hsnCode: lineConfiguration.hsnCode,
-                    sacCode: lineConfiguration.sacCode,
-                    quantity: line.quantity,
-                    unitPrice: line.unitPrice,
-                    taxRate: lineConfiguration.taxRate,
-                };
-            }),
-        );
+                    skuId: null,
+                    hsnCode: null,
+                    sacCode: null,
+                    quantity: 1,
+                    unitPrice: line.shippingAmount,
+                    taxRate: '0',
+                }]
+                : [];
+            return [goods, ...shipping];
+        });
+        const totals = calculateInclusiveInvoice(taxLines);
         if (totals.totalAmount !== order.amount) {
             // Not thrown: the statutory invoice must still be issued, and the
             // difference is for a person to look at, not for a retry to hide.
@@ -206,7 +244,7 @@ export class InvoiceService {
                         taxAmount: totals.taxAmount,
                         totalAmount: totals.totalAmount,
                         pricesIncludeTax: true,
-                        taxType: configuration.taxType as 'GST' | 'SALES_TAX' | 'EXEMPT',
+                        taxType: configuration.taxType,
                         taxRate: totals.uniformTaxRate ?? configuration.taxRate,
                         hsnCode: totals.uniformHsnCode,
                         supplierName: supplier.legalName,
@@ -262,7 +300,7 @@ export class InvoiceService {
                 countryCode,
                 taxRate: created.taxRate.toString(),
                 totalAmount: created.totalAmount.toString(),
-                taxConfigurationId: configuration.id,
+                taxConfigurationId: configuration.configurationId,
             },
         });
         this.deps.eventBus.publish(TAX_EVENTS.INVOICE_ISSUED, {
