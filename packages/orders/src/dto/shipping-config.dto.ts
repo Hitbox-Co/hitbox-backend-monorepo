@@ -51,6 +51,8 @@ export type UpdateWarehouseDto = z.infer<typeof updateWarehouseSchema>;
 
 export const listWarehousesQuerySchema = z.object({
     organizationId: uuid.optional(),
+    /** Only warehouses that can serve this market: those in one of its countries. */
+    marketId: uuid.optional(),
     includeInactive: z
         .union([z.literal('true'), z.literal('false')])
         .transform((v) => v === 'true')

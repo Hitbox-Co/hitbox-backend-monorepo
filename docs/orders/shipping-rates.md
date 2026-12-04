@@ -82,6 +82,20 @@ Every change is written to the audit log with the before and after values.
 }
 ```
 
+**A warehouse belongs to a country, and only ships for markets that cover it.** A market is a set of
+countries (`MarketCountry`). So a Kolkata (`IN`) warehouse can serve the India market but never a US one:
+
+- `POST /rates` with a `warehouseId` is refused with `400 ORDERS_WAREHOUSE_COUNTRY_MISMATCH` when the
+  warehouse's country is not one of the rate's market's countries (the error lists both).
+- `PATCH /warehouses/:id` with a new `countryCode` is refused with `409 ORDERS_WAREHOUSE_COUNTRY_MISMATCH`
+  while rates in a market that does not cover the new country are tied to it.
+- `GET /warehouses?marketId=` lists only the warehouses that can serve that market: use it for the
+  warehouse dropdown of the rate form.
+- At checkout and in quotes, the line's warehouse is chosen only among active warehouses in one of the
+  order market's countries (the organization's own first, then the platform's; a default first). With none,
+  rates tied to a warehouse do not apply; rates with no warehouse still do. Rates created before this rule
+  that tie a warehouse to the wrong market are therefore harmless, but find and archive or retarget them.
+
 Making a warehouse the default clears the default on the organization's (or the platform's) other
 warehouses in the same transaction: there is at most one default each. An archived warehouse keeps
 its code, which cannot be reused.

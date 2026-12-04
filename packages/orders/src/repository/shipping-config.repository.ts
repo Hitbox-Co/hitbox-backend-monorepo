@@ -8,12 +8,18 @@ export class ShippingConfigRepository {
 
     // ── Warehouses ──────────────────────────────────────────────────────────
 
-    listWarehouses(input: { organizationId?: string | undefined; includeInactive: boolean }): Promise<Warehouse[]> {
+    async listWarehouses(input: {
+        organizationId?: string | undefined;
+        marketId?: string | undefined;
+        includeInactive: boolean;
+    }): Promise<Warehouse[]> {
+        const countries = input.marketId ? await this.marketCountryCodes(input.marketId) : null;
         return this.prisma.warehouse.findMany({
             where: {
                 archivedAt: null,
                 ...(input.includeInactive ? {} : { isActive: true }),
                 ...(input.organizationId ? { organizationId: input.organizationId } : {}),
+                ...(countries ? { countryCode: { in: countries } } : {}),
             },
             orderBy: [{ isDefault: 'desc' }, { name: 'asc' }],
         });
@@ -180,6 +186,22 @@ export class ShippingConfigRepository {
             where: { id },
             data: { archivedAt: now, isActive: false, updatedAt: now },
         });
+    }
+
+    /** The countries a market covers (ISO codes, upper-case). */
+    async marketCountryCodes(marketId: string): Promise<string[]> {
+        const rows = await this.prisma.marketCountry.findMany({ where: { marketId }, select: { countryCode: true } });
+        return rows.map((r) => r.countryCode.toUpperCase());
+    }
+
+    /** The markets of the live rates tied to a warehouse. */
+    async marketsOfRatesTiedTo(warehouseId: string): Promise<string[]> {
+        const rows = await this.prisma.shippingRate.findMany({
+            where: { warehouseId, archivedAt: null },
+            select: { marketId: true },
+            distinct: ['marketId'],
+        });
+        return rows.map((r) => r.marketId);
     }
 
     // ── Existence checks the service uses before writing ────────────────────

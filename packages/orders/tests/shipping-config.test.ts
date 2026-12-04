@@ -28,6 +28,7 @@ const rateRow = (over: Record<string, unknown> = {}) => ({
 
 function build(opts: {
     existingWarehouse?: unknown; existingRate?: unknown; codeTaken?: boolean; marketOk?: boolean; dropOk?: boolean; orgOk?: boolean;
+    marketCountries?: string[]; tiedMarkets?: string[];
     tiedRates?: number; deleted?: boolean; goneAfter?: boolean; createFails?: unknown; updateFails?: unknown;
 } = {}) {
     const config = {
@@ -41,6 +42,8 @@ function build(opts: {
             if (opts.updateFails) throw opts.updateFails;
             return warehouseRow(data);
         }),
+        marketCountryCodes: jest.fn(async () => opts.marketCountries ?? ['IN']),
+        marketsOfRatesTiedTo: jest.fn(async () => opts.tiedMarkets ?? []),
         countActiveRatesForWarehouse: jest.fn(async () => opts.tiedRates ?? 0),
         findRateIncludingArchived: jest.fn(async () => (opts.existingRate === undefined ? rateRow() : opts.existingRate)),
         deleteRateIfUnused: jest.fn(async () => opts.deleted ?? true),
@@ -347,5 +350,93 @@ describe('ShippingConfigRepository.deleteRateIfUnused', () => {
 
         const used = new ShippingConfigRepository({ $executeRaw: async () => 0 } as never);
         expect(await used.deleteRateIfUnused('r1')).toBe(false);
+    });
+});
+
+describe('a warehouse must be in the country of the market it ships for', () => {
+    const dto = { marketId: MARKET, providerName: 'UPS', amount: '10.00', perUnit: false, priority: 0, warehouseId: WH };
+
+    it('refuses a rate that ties a Kolkata warehouse to a US market', async () => {
+        const { service, config } = build({ existingWarehouse: warehouseRow({ countryCode: 'IN', code: 'KOL-01' }), marketCountries: ['US'] });
+        await expect(service.createRate(dto as never, 's')).rejects.toMatchObject({
+            statusCode: 400,
+            code: 'ORDERS_WAREHOUSE_COUNTRY_MISMATCH',
+            details: { warehouseCountry: 'IN', marketCountries: ['US'] },
+        });
+        expect(config.createRate).not.toHaveBeenCalled();
+    });
+
+    it('accepts a warehouse whose country the market covers (also one of several countries)', async () => {
+        const { service, config } = build({ existingWarehouse: warehouseRow({ countryCode: 'DE' }), marketCountries: ['FR', 'DE', 'IT'] });
+        await service.createRate(dto as never, 's');
+        expect(config.createRate).toHaveBeenCalledWith(expect.objectContaining({ warehouseId: WH }));
+    });
+
+    it('a rate without a warehouse is not subject to the rule', async () => {
+        const { service, config } = build({ marketCountries: ['US'] });
+        await service.createRate({ ...dto, warehouseId: undefined } as never, 's');
+        expect(config.createRate).toHaveBeenCalled();
+        expect(config.marketCountryCodes).not.toHaveBeenCalled();
+    });
+
+    it('refuses moving a warehouse to a country that the markets of its rates do not cover', async () => {
+        const { service, config } = build({ tiedMarkets: [MARKET], marketCountries: ['IN'] });
+        await expect(service.updateWarehouse(WH, { countryCode: 'us' } as never, 's')).rejects.toMatchObject({
+            statusCode: 409, code: 'ORDERS_WAREHOUSE_COUNTRY_MISMATCH', details: { countryCode: 'US' },
+        });
+        expect(config.updateWarehouse).not.toHaveBeenCalled();
+    });
+
+    it('allows moving it when no rate is tied, or when the markets cover the new country', async () => {
+        const free = build();
+        await free.service.updateWarehouse(WH, { countryCode: 'us' } as never, 's');
+        expect(free.config.updateWarehouse).toHaveBeenCalled();
+        const covered = build({ tiedMarkets: [MARKET], marketCountries: ['IN', 'US'] });
+        await covered.service.updateWarehouse(WH, { countryCode: 'us' } as never, 's');
+        expect(covered.config.updateWarehouse).toHaveBeenCalled();
+    });
+
+    it('listing for a market only offers warehouses in its countries', async () => {
+        const { ShippingConfigRepository } = await import('../src/repository/shipping-config.repository');
+        const findMany = jest.fn(async () => []);
+        const repo = new ShippingConfigRepository({
+            marketCountry: { findMany: async () => [{ countryCode: 'us' }, { countryCode: 'CA' }] },
+            warehouse: { findMany },
+        } as never);
+        await repo.listWarehouses({ marketId: MARKET, includeInactive: false });
+        expect((findMany.mock.calls[0] as unknown as [{ where: Record<string, unknown> }])[0].where).toMatchObject({
+            countryCode: { in: ['US', 'CA'] }, archivedAt: null, isActive: true,
+        });
+    });
+});
+
+describe('checkout picks a warehouse in the country of the market', () => {
+    async function context(countries: string[]) {
+        const { OrderWriteRepository } = await import('../src/repository/order-write.repository');
+        const warehouseFind = jest.fn(async () => ({ id: 'w-us' }));
+        const prisma = {
+            marketCountry: { findMany: jest.fn(async () => countries.map((countryCode) => ({ countryCode }))) },
+            warehouse: { findFirst: warehouseFind },
+            shippingRate: { findMany: jest.fn(async () => []) },
+        };
+        const repo = new OrderWriteRepository(prisma as never);
+        const result = await (repo as unknown as {
+            loadShippingContext(o: string | null, m: string | null): Promise<{ warehouseId: string | null }>;
+        }).loadShippingContext(ORG, MARKET);
+        return { result, warehouseFind };
+    }
+
+    it('only considers warehouses located in one of the countries of the market', async () => {
+        const { result, warehouseFind } = await context(['us']);
+        expect(result.warehouseId).toBe('w-us');
+        expect((warehouseFind.mock.calls[0] as unknown as [{ where: Record<string, unknown> }])[0].where).toMatchObject({
+            countryCode: { in: ['US'] }, isActive: true, archivedAt: null,
+        });
+    });
+
+    it('a market with no countries has no warehouse, so no rate tied to a warehouse applies', async () => {
+        const { result, warehouseFind } = await context([]);
+        expect(result.warehouseId).toBeNull();
+        expect(warehouseFind).not.toHaveBeenCalled();
     });
 });

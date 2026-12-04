@@ -211,17 +211,25 @@ export class OrderWriteRepository {
      * The warehouse an organization's orders ship from, and the active shipping
      * rates for a market, loaded once so every line of a basket is priced from the
      * same picture. The warehouse is the organization's default, else the
-     * platform's default, else any active one the organization could use.
+     * platform's default, else any active one the organization could use, always
+     * one located in a country of the market.
      */
     private async loadShippingContext(
         organizationId: string | null,
         marketId: string | null,
     ): Promise<{ warehouseId: string | null; rates: ShippingRateRow[] }> {
         if (!marketId) return { warehouseId: null, rates: [] };
-        const warehouse = await this.prisma.warehouse.findFirst({
+        // Only a warehouse in one of the market's countries can ship for it: a US order is
+        // never shipped from a Kolkata warehouse. With none, rates tied to a warehouse do not
+        // apply and only the ones for any warehouse do.
+        const countries = (
+            await this.prisma.marketCountry.findMany({ where: { marketId }, select: { countryCode: true } })
+        ).map((c) => c.countryCode.toUpperCase());
+        const warehouse = countries.length === 0 ? null : await this.prisma.warehouse.findFirst({
             where: {
                 isActive: true,
                 archivedAt: null,
+                countryCode: { in: countries },
                 OR: organizationId ? [{ organizationId }, { organizationId: null }] : [{ organizationId: null }],
             },
             // The organization's own before the platform's; a default before the rest.

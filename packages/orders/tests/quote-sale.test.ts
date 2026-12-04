@@ -30,6 +30,7 @@ function build(opts: {
         dropPrice: { findFirst: jest.fn(async () => price), findMany: jest.fn(async () => (price ? [{ marketId: 'm-in' }] : [])) },
         sku: { findMany: jest.fn(async () => (opts.sku === undefined ? [{ id: 'sku-1' }] : opts.sku)) },
         warehouse: { findFirst: jest.fn(async () => null) },
+        marketCountry: { findMany: jest.fn(async () => [{ countryCode: 'IN' }]) },
         shippingRate: { findMany: jest.fn(async () => []) },
         order: { create: jest.fn() },
         inventoryReservation: { create: jest.fn() },

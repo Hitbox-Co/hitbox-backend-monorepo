@@ -58,9 +58,9 @@ function build(opts: {
             findMany: jest.fn(async () => []),
             findFirst: jest.fn(async () => (opts.billing === undefined ? null : opts.billing)),
         },
-        marketCountry: { findMany: jest.fn(async () => []) },
         market: { findFirst: jest.fn(async () => null) },
         warehouse: { findFirst: jest.fn(async () => (opts.warehouse === undefined ? null : opts.warehouse)) },
+        marketCountry: { findMany: jest.fn(async () => [{ countryCode: 'IN' }]) },
         shippingRate: { findMany: shippingFindMany },
         $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => {
             const staged = { orders: [] as any[], lines: [] as any[], reservations: [] as any[] };

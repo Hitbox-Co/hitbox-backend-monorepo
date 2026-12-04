@@ -108,6 +108,8 @@ export const SHIPPING_ERROR_CODES = {
     RATE_IN_USE: 'ORDERS_SHIPPING_RATE_IN_USE',
     /** A warehouse that active rates are tied to cannot be archived: those rates would never apply. */
     WAREHOUSE_HAS_RATES: 'ORDERS_WAREHOUSE_HAS_RATES',
+    /** A warehouse can only serve a market that includes the warehouse's own country. */
+    WAREHOUSE_COUNTRY_MISMATCH: 'ORDERS_WAREHOUSE_COUNTRY_MISMATCH',
     /** A market, drop, warehouse or organization named in the body does not exist. */
     REFERENCE_NOT_FOUND: 'ORDERS_SHIPPING_REFERENCE_NOT_FOUND',
 } as const;

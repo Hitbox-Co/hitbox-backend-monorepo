@@ -108,6 +108,24 @@ export class ShippingConfigService {
 
     async updateWarehouse(id: string, dto: UpdateWarehouseDto, actorId: string): Promise<WarehouseView> {
         const existing = await this.requireWarehouse(id);
+        // Moving a warehouse to another country must not strand the rates tied to it in
+        // markets that do not include that country (a US market shipping from Kolkata).
+        if (dto.countryCode !== undefined) {
+            const country = dto.countryCode.toUpperCase();
+            if (country !== existing.countryCode) {
+                for (const marketId of await this.deps.config.marketsOfRatesTiedTo(id)) {
+                    const countries = await this.deps.config.marketCountryCodes(marketId);
+                    if (!countries.includes(country)) {
+                        throw AppError.conflict(
+                            `Rates in a market that does not include ${country} are tied to this warehouse. ` +
+                            'Archive or retarget those rates before moving it to another country.',
+                            SHIPPING_ERROR_CODES.WAREHOUSE_COUNTRY_MISMATCH,
+                            { marketId, countryCode: country },
+                        );
+                    }
+                }
+            }
+        }
         // An inactive warehouse is never used, so it cannot stay the default.
         const isDefault = dto.isActive === false ? false : dto.isDefault;
         const updated = await this.deps.config
@@ -153,7 +171,10 @@ export class ShippingConfigService {
         if (!(await this.deps.config.marketExists(dto.marketId))) {
             throw AppError.notFound(`Market ${dto.marketId} not found.`, SHIPPING_ERROR_CODES.REFERENCE_NOT_FOUND);
         }
-        if (dto.warehouseId) await this.requireWarehouse(dto.warehouseId, SHIPPING_ERROR_CODES.REFERENCE_NOT_FOUND);
+        if (dto.warehouseId) {
+            const warehouse = await this.requireWarehouse(dto.warehouseId, SHIPPING_ERROR_CODES.REFERENCE_NOT_FOUND);
+            await this.requireWarehouseServesMarket(warehouse, dto.marketId);
+        }
         if (dto.productId && !(await this.deps.config.dropExists(dto.productId))) {
             throw AppError.notFound(`Drop ${dto.productId} not found.`, SHIPPING_ERROR_CODES.REFERENCE_NOT_FOUND);
         }
@@ -225,6 +246,19 @@ export class ShippingConfigService {
         const found = await this.deps.config.findWarehouse(id);
         if (!found) throw AppError.notFound(`Warehouse ${id} not found.`, code);
         return found;
+    }
+
+    /** A warehouse can only ship for a market that covers its own country. */
+    private async requireWarehouseServesMarket(warehouse: Warehouse, marketId: string): Promise<void> {
+        const countries = await this.deps.config.marketCountryCodes(marketId);
+        if (!countries.includes(warehouse.countryCode.toUpperCase())) {
+            throw AppError.badRequest(
+                `Warehouse ${warehouse.code} is in ${warehouse.countryCode}, which is not one of this market's countries ` +
+                `(${countries.join(', ') || 'none'}). Pick a warehouse in the market's country, or leave the warehouse out.`,
+                SHIPPING_ERROR_CODES.WAREHOUSE_COUNTRY_MISMATCH,
+                { warehouseId: warehouse.id, warehouseCountry: warehouse.countryCode, marketCountries: countries },
+            );
+        }
     }
 
     private async requireRate(id: string): Promise<ShippingRate> {
