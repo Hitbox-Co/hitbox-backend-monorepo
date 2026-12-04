@@ -9,13 +9,15 @@ import {
 } from '../constants/payments.constant';
 import type { IPaymentGateway } from '../domain/interfaces/payment-gateway.interface';
 import { gatewayFailure } from '../domain/gateway-error';
-import type { IOrderLedger } from '../domain/interfaces/order-ledger.interface';
+import type { IOrderLedger, QuotedSale } from '../domain/interfaces/order-ledger.interface';
 import type { IAddressBook, ITaxEstimator } from '../domain/interfaces/checkout-support.interface';
 import type { GatewayConfigRepository } from '../repository/gateway-config.repository';
 import type { PaymentRepository } from '../repository/payment.repository';
+import { basketLinesOf } from '../dto/payments.dto';
 import type {
     CheckoutDto,
     CheckoutQuoteDto,
+    CheckoutQuoteLineView,
     CheckoutQuoteView,
     CheckoutView,
 } from '../dto/payments.dto';
@@ -39,10 +41,30 @@ export interface CheckoutServiceDeps {
      * asks for a billing address; production wires it.
      */
     tax?: ITaxEstimator | undefined;
+    /**
+     * Whether one order may hold more than one line or unit. Off by default: a
+     * multi-unit order cannot yet be packed, shipped or claimed unit by unit, so
+     * the endpoint refuses it until fulfilment supports it (MULTI_ITEM_CHECKOUT_ENABLED).
+     * A single line of one unit always works.
+     */
+    multiItemEnabled?: boolean | undefined;
 }
 
 /** Hitbox charges no shipping today; the quote says so explicitly. */
 const NO_SHIPPING = '0.00';
+
+/** A buyer's basket as the service works with it. */
+interface Line {
+    productId: string;
+    variantId: string | null;
+    quantity: number;
+}
+
+/** What `checkout` reads that is not in the request body. */
+export interface CheckoutOptions {
+    /** The client's `Idempotency-Key` header: a replay returns the same order. */
+    clientRequestKey?: string | null;
+}
 
 /**
  * Checkout: the moment an order, a stock hold and a charge attempt come into
@@ -53,24 +75,35 @@ const NO_SHIPPING = '0.00';
  * `IOrderLedger` and knows nothing about gateways. See
  * docs/finance/module-boundaries.md.
  *
+ * One checkout is ONE order and ONE charge, however many lines the basket has:
+ * the PaymentIntent is for the order's grand total, and the same idempotency
+ * key (`order:<id>:attempt:1`) makes any retry land on the same PaymentIntent.
+ *
  * What this method deliberately does **not** do is decide that the buyer has
- * paid. It records intent: an order awaiting payment, a unit held for a
+ * paid. It records intent: an order awaiting payment, units held for a
  * quarter of an hour, a PENDING transaction with an idempotency key. The only
  * thing that turns any of that into a sale is a verified webhook.
  */
 export class CheckoutService {
     constructor(private readonly deps: CheckoutServiceDeps) { }
 
-    async checkout(dto: CheckoutDto, buyerId: string): Promise<CheckoutView> {
+    async checkout(dto: CheckoutDto, buyerId: string, options: CheckoutOptions = {}): Promise<CheckoutView> {
+        const lines = basketLinesOf(dto);
+        this.assertBasketAllowed(lines);
+        const marketId = dto.marketId ?? null;
+        const clientRequestKey = options.clientRequestKey ?? null;
+
         // 0. A retry of a checkout whose response was lost (timeout, app
         //    killed, double tap) must not place a second order and hold a
-        //    second unit. If this buyer already has an unpaid order for this
-        //    drop with a live hold, hand that one back — same order, same
-        //    charge. Once the hold lapses, a new checkout starts fresh.
+        //    second set of units. If this buyer already has an unpaid order for
+        //    this exact basket with live holds (or this Idempotency-Key was
+        //    used), hand that one back — same order, same charge. Once the
+        //    holds lapse, a new checkout starts fresh.
         const openOrderId = await this.deps.orders.findOpenCheckout({
             buyerId,
-            productId: dto.productId,
-            variantId: dto.variantId ?? null,
+            lines,
+            marketId,
+            clientRequestKey,
         });
         if (openOrderId) {
             this.deps.logger.info(
@@ -86,24 +119,33 @@ export class CheckoutService {
         //     because the billing country is what picks the tax on the invoice
         //     and the currency fallback is only a guess.
         const addresses = await this.resolveAddresses(dto, buyerId);
-        await this.requireBillingWhenTaxed(dto, addresses.billingId !== null);
+        await this.requireBillingWhenTaxed(lines, marketId, addresses.billingId !== null);
 
-        // 1. Order + stock hold, in one transaction inside the orders module.
-        //    It throws OUT_OF_STOCK / NOT_PURCHASABLE / NO_PRICE itself — those
-        //    are the buyer's answers, and orders is what knows them.
+        // 1. Order + every line's stock hold, in one transaction inside the
+        //    orders module. It throws OUT_OF_STOCK / NOT_PURCHASABLE / NO_PRICE /
+        //    MIXED_ORGANIZATIONS itself — those are the buyer's answers, and
+        //    orders is what knows them. A line that cannot be held fails the
+        //    whole order and leaves nothing behind.
         const placed = await this.deps.orders.placeOrder({
             buyerId,
-            productId: dto.productId,
-            variantId: dto.variantId ?? null,
-            marketId: dto.marketId ?? null,
-            quantity: dto.quantity,
+            lines,
+            marketId,
             holdSeconds: this.deps.holdSeconds,
             termsAccepted: dto.termsAccepted,
             shippingAddressId: addresses.shippingId,
             billingAddressId: addresses.billingId,
+            clientRequestKey,
         });
+        const holds = placed.lines.flatMap((line) =>
+            line.skuIds.map((skuId, i) => ({
+                reservationId: line.reservationIds[i] as string,
+                skuId,
+                orderLineId: line.lineId as string | null,
+            })),
+        );
 
-        // 2. Which gateway credentials apply to this sale.
+        // 2. Which gateway credentials apply to this sale. (A basket belongs to one
+        //    organization, so there is exactly one answer.)
         const config = await this.deps.gatewayConfigs.resolve({
             gateway: dto.gateway,
             organizationId: placed.organizationId,
@@ -119,7 +161,8 @@ export class CheckoutService {
         // 3. The charge attempt. The idempotency key is derived from the order,
         //    not random: a client retrying the same checkout must land on the
         //    same transaction, and only the order identifies "the same
-        //    checkout" across a retry that lost its response.
+        //    checkout" across a retry that lost its response. The amount is the
+        //    order's grand total — one charge for the whole basket.
         const idempotencyKey = `order:${placed.orderId}:attempt:1`;
         const transactionId = randomUUID();
         const now = new Date();
@@ -166,7 +209,7 @@ export class CheckoutService {
                     idempotencyKey,
                     buyerId,
                     credentialsRef: config.credentialsRef,
-                    metadata: { orderId: placed.orderId, skuId: placed.skuId },
+                    metadata: { orderId: placed.orderId, lineCount: String(placed.lines.length) },
                 })
                 .catch((error: unknown) => gatewayFailure(error, 'start this payment'));
             gatewayRef = charge.gatewayRef;
@@ -187,6 +230,8 @@ export class CheckoutService {
             paymentTransactionId: transaction.id,
             buyerId,
             skuId: placed.skuId,
+            skuIds: holds.map((h) => h.skuId),
+            lineCount: placed.lines.length,
             amount: placed.amount,
             currency: placed.currency,
         });
@@ -194,7 +239,8 @@ export class CheckoutService {
         this.deps.logger.info(
             {
                 orderId: placed.orderId,
-                skuId: placed.skuId,
+                lineCount: placed.lines.length,
+                units: holds.length,
                 transactionId: transaction.id,
                 amount: placed.amount,
                 currency: placed.currency,
@@ -211,6 +257,8 @@ export class CheckoutService {
             amount: placed.amount,
             currency: placed.currency,
             gateway: dto.gateway,
+            lineCount: placed.lines.length,
+            holds,
             status,
             clientToken,
             gatewayRef,
@@ -221,52 +269,138 @@ export class CheckoutService {
      * What the buyer will be charged, before they pay. No side effects: no
      * order, no stock hold, no Stripe call.
      *
-     * Prices are tax-inclusive, so `totalAmount` is the sticker price (plus
+     * Prices are tax-inclusive, so a line's total is its sticker price (plus
      * shipping, which is zero) and the tax is the part of it that is tax. The
      * split comes from the tax module's own invoice arithmetic, and checkout
-     * charges `order.amount`, which is the same `unitPrice`: so the quote, the
-     * charge and the invoice total are the same number by construction.
+     * charges `order.amount`, which is the sum of the same `unitPrice × quantity`:
+     * so the quote, the charge and the invoice total are the same number by
+     * construction.
+     *
+     * Every line is quoted in ONE market (the first line's, unless the app sent
+     * `marketId`), because one charge has one currency.
      */
     async quote(dto: CheckoutQuoteDto, buyerId: string): Promise<CheckoutQuoteView> {
+        const lines = basketLinesOf(dto);
+        this.assertBasketAllowed(lines);
         const addresses = await this.resolveAddresses(dto, buyerId);
-        const sale = await this.deps.orders.quoteSale({
-            productId: dto.productId,
-            variantId: dto.variantId ?? null,
-            marketId: dto.marketId ?? null,
-            buyerId,
-            shippingAddressId: addresses.shippingId,
-            billingAddressId: addresses.billingId,
-        });
 
-        const estimate = this.deps.tax
-            ? await this.deps.tax.estimate({
+        let marketId = dto.marketId ?? null;
+        const sales: { line: Line; sale: QuotedSale }[] = [];
+        for (const line of lines) {
+            const sale = await this.deps.orders.quoteSale({
+                productId: line.productId,
+                variantId: line.variantId,
+                marketId,
+                quantity: line.quantity,
+                buyerId,
+                shippingAddressId: addresses.shippingId,
+                billingAddressId: addresses.billingId,
+            });
+            // The first line decides the market the rest are priced in.
+            marketId = marketId ?? sale.marketId;
+            sales.push({ line, sale });
+        }
+
+        const priced: CheckoutQuoteLineView[] = [];
+        let subtotal = new Prisma.Decimal(0);
+        let taxTotal = new Prisma.Decimal(0);
+        let shippingTotal = new Prisma.Decimal(0);
+        let billingAddressRequired = false;
+        let firstEstimate: Awaited<ReturnType<ITaxEstimator['estimate']>> | null = null;
+
+        for (const [index, { line, sale }] of sales.entries()) {
+            const lineSubtotal = new Prisma.Decimal(sale.unitPrice).times(line.quantity);
+            // Tax on the line's whole price, so rounding happens once per line like the invoice.
+            const estimate = this.deps.tax
+                ? await this.deps.tax.estimate({
+                    productId: sale.productId,
+                    countryCode: addresses.billing?.countryCode ?? null,
+                    stateCode: addresses.billing?.state ?? null,
+                    currency: sale.currency,
+                    unitPrice: lineSubtotal.toFixed(2),
+                })
+                : null;
+            if (index === 0 && this.deps.tax) {
+                // The top-level fields describe one unit of the first line. For a single
+                // unit that is the estimate just made; otherwise one more call for the unit.
+                firstEstimate = line.quantity === 1
+                    ? estimate
+                    : await this.deps.tax.estimate({
+                        productId: sale.productId,
+                        countryCode: addresses.billing?.countryCode ?? null,
+                        stateCode: addresses.billing?.state ?? null,
+                        currency: sale.currency,
+                        unitPrice: sale.unitPrice,
+                    });
+            }
+            const shipping = new Prisma.Decimal(NO_SHIPPING);
+            const lineTax = new Prisma.Decimal(estimate?.taxAmount ?? '0.00');
+            subtotal = subtotal.plus(lineSubtotal);
+            taxTotal = taxTotal.plus(lineTax);
+            shippingTotal = shippingTotal.plus(shipping);
+            if (addresses.billing === null && (await this.isTaxedWithoutAddress(sale))) {
+                billingAddressRequired = true;
+            }
+            priced.push({
                 productId: sale.productId,
-                countryCode: addresses.billing?.countryCode ?? null,
-                stateCode: addresses.billing?.state ?? null,
-                currency: sale.currency,
+                variantId: sale.variantId,
+                quantity: line.quantity,
                 unitPrice: sale.unitPrice,
-            })
-            : null;
+                lineSubtotal: lineSubtotal.toFixed(2),
+                taxType: estimate?.taxType ?? null,
+                taxRate: estimate?.taxRate ?? '0.000',
+                taxAmount: lineTax.toFixed(2),
+                shippingAmount: shipping.toFixed(2),
+                lineTotal: lineSubtotal.plus(shipping).toFixed(2),
+                availability: sale.availability,
+                unavailableReason: sale.unavailableReason,
+            });
+        }
 
-        const billingAddressRequired =
-            addresses.billing === null && (await this.isTaxedWithoutAddress(sale));
+        const first = sales[0]!.sale;
+        const total = subtotal.plus(shippingTotal);
+        // The basket is only as buyable as its worst line.
+        const blocked = sales.find(({ sale }) => sale.availability !== 'IN_STOCK')?.sale ?? null;
 
         return {
-            productId: sale.productId,
-            variantId: sale.variantId,
-            marketId: sale.marketId,
-            currency: sale.currency,
-            unitPrice: sale.unitPrice,
-            subtotal: estimate?.subtotal ?? sale.unitPrice,
-            taxType: estimate?.taxType ?? null,
-            taxRate: estimate?.taxRate ?? '0.000',
-            taxAmount: estimate?.taxAmount ?? '0.00',
+            // The top-level fields describe the first line, as before multi-item orders.
+            productId: first.productId,
+            variantId: first.variantId,
+            marketId: first.marketId,
+            currency: first.currency,
+            unitPrice: first.unitPrice,
+            subtotal: firstEstimate?.subtotal ?? first.unitPrice,
+            taxType: firstEstimate?.taxType ?? null,
+            taxRate: firstEstimate?.taxRate ?? '0.000',
+            taxAmount: firstEstimate?.taxAmount ?? '0.00',
             shippingAmount: NO_SHIPPING,
-            totalAmount: new Prisma.Decimal(sale.unitPrice).plus(NO_SHIPPING).toFixed(2),
-            availability: sale.availability,
-            unavailableReason: sale.unavailableReason,
+            totalAmount: total.toFixed(2),
+            availability: blocked?.availability ?? 'IN_STOCK',
+            unavailableReason: blocked?.unavailableReason ?? null,
             billingAddressRequired,
+            lines: priced,
+            totals: {
+                subtotal: subtotal.toFixed(2),
+                taxAmount: taxTotal.toFixed(2),
+                shippingAmount: shippingTotal.toFixed(2),
+                discountAmount: '0.00',
+                totalAmount: total.toFixed(2),
+            },
         };
+    }
+
+    /**
+     * Refuses more than one line or unit while multi-item checkout is off. A
+     * single line of one unit is always fine, so existing app builds are unaffected.
+     */
+    private assertBasketAllowed(lines: Line[]): void {
+        if (this.deps.multiItemEnabled) return;
+        if (lines.length > 1 || lines.some((l) => l.quantity > 1)) {
+            throw AppError.badRequest(
+                'Buying several items in one order is not available yet. Check out one item at a time.',
+                PAYMENTS_ERROR_CODES.MULTI_ITEM_DISABLED,
+            );
+        }
     }
 
     /** Runs the ownership check once and keeps only the ids that survive it. */
@@ -294,27 +428,31 @@ export class CheckoutService {
 
     /**
      * Refuses a checkout that would be taxed but names no billing country.
-     * Only fires on a drop that is actually buyable: sold-out and closed drops
+     * Only fires on a line that is actually buyable: sold-out and closed drops
      * fall through so the buyer gets the real reason from `placeOrder`.
      */
     private async requireBillingWhenTaxed(
-        dto: CheckoutDto,
+        lines: Line[],
+        marketId: string | null,
         hasBilling: boolean,
     ): Promise<void> {
         if (hasBilling || !this.deps.tax) return;
-        const sale = await this.deps.orders.quoteSale({
-            productId: dto.productId,
-            variantId: dto.variantId ?? null,
-            marketId: dto.marketId ?? null,
-        });
-        if (sale.availability !== 'IN_STOCK') return;
-        if (!(await this.isTaxedWithoutAddress(sale))) return;
+        for (const line of lines) {
+            const sale = await this.deps.orders.quoteSale({
+                productId: line.productId,
+                variantId: line.variantId,
+                marketId,
+                quantity: line.quantity,
+            });
+            if (sale.availability !== 'IN_STOCK') continue;
+            if (!(await this.isTaxedWithoutAddress(sale))) continue;
 
-        throw AppError.badRequest(
-            'Add a billing address: the tax on this purchase depends on where you are billed.',
-            PAYMENTS_ERROR_CODES.BILLING_ADDRESS_REQUIRED,
-            { currency: sale.currency },
-        );
+            throw AppError.badRequest(
+                'Add a billing address: the tax on this purchase depends on where you are billed.',
+                PAYMENTS_ERROR_CODES.BILLING_ADDRESS_REQUIRED,
+                { currency: sale.currency },
+            );
+        }
     }
 
     /** Would this sale be taxed in the currency's fallback country? Free drops never are. */
@@ -330,12 +468,12 @@ export class CheckoutService {
     /**
      * Back to the payment screen for an order the buyer already placed — they
      * closed the tab, the app was killed, the card was declined and they want
-     * to try another. Same order, same held unit, same charge: the original
+     * to try another. Same order, same held units, same charge: the original
      * idempotency key makes the provider hand back the *same* intent, so this
      * can never create a second charge. docs/orders/buyer-orders-api.md.
      *
-     * Only while the order is unpaid and its hold is live; after that the
-     * piece may have gone to someone else and the buyer starts a new checkout.
+     * Only while the order is unpaid and its holds are live; after that the
+     * pieces may have gone to someone else and the buyer starts a new checkout.
      */
     async resume(orderId: string, buyerId: string): Promise<CheckoutView> {
         const order = await this.deps.orders.findOrderSummary(orderId);
@@ -354,7 +492,7 @@ export class CheckoutService {
         const hold = await this.deps.orders.findLiveHold(orderId);
         if (!hold) {
             throw AppError.conflict(
-                'The time to pay for this order has run out and the piece has been released. Start a new checkout.',
+                'The time to pay for this order has run out and the pieces have been released. Start a new checkout.',
                 PAYMENTS_ERROR_CODES.RESERVATION_EXPIRED,
             );
         }
@@ -392,7 +530,7 @@ export class CheckoutService {
                     idempotencyKey: transaction.idempotencyKey,
                     buyerId,
                     credentialsRef: config.credentialsRef,
-                    metadata: { orderId, skuId: hold.skuId },
+                    metadata: { orderId, lineCount: String(order.lineCount) },
                 })
                 .catch((error: unknown) => gatewayFailure(error, 'resume this payment'));
             clientToken = charge.clientToken;
@@ -417,6 +555,8 @@ export class CheckoutService {
             amount: order.amount,
             currency: order.currency,
             gateway: transaction.gateway,
+            lineCount: order.lineCount,
+            holds: hold.units,
             status,
             clientToken,
             gatewayRef,

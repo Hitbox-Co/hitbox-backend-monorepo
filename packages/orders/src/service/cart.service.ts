@@ -30,7 +30,32 @@ export class CartService {
             (await this.deps.catalog.findCards(rows.map((row) => row.productId), marketId)).map((card) => [card.id, card]),
         );
         const items = rows.map((row) => this.toView(row, cards.get(row.productId) ?? null));
-        return { items, summary: summarise(items) };
+        return {
+            items,
+            checkoutItems: items
+                .filter((item) => item.product?.isPurchasable)
+                .map((item) => ({ productId: item.productId, variantId: item.variant?.id ?? null, quantity: item.quantity })),
+            summary: summarise(items),
+        };
+    }
+
+    /**
+     * PATCH /cart/:itemId — change how many units of a row. The row must be the
+     * caller's; the drop is re-checked so a quantity can't be set on something
+     * checkout would no longer accept.
+     */
+    async setQuantity(
+        userId: string,
+        itemId: string,
+        quantity: number,
+        marketId?: string | null,
+    ): Promise<CartItemView> {
+        const row = await this.deps.cart.setQuantity(userId, itemId, quantity);
+        if (!row) {
+            throw AppError.notFound('Cart item not found.', ORDERS_ERROR_CODES.CART_ITEM_NOT_FOUND);
+        }
+        const [card] = await this.deps.catalog.findCards([row.productId], marketId);
+        return this.toView(row, card ?? null);
     }
 
     /**
@@ -61,7 +86,12 @@ export class CartService {
         }
 
         try {
-            const row = await this.deps.cart.create({ userId, productId: dto.productId, variantId });
+            const row = await this.deps.cart.create({
+                userId,
+                productId: dto.productId,
+                variantId,
+                quantity: dto.quantity ?? 1,
+            });
             return { item: this.toView(row, card), created: true };
         } catch (error) {
             // A double tap: the unique indexes let exactly one insert through.
@@ -117,6 +147,7 @@ export class CartService {
             variant: row.variantId
                 ? { id: row.variantId, label: card?.variants.find((v) => v.id === row.variantId)?.label ?? '' }
                 : null,
+            quantity: row.quantity,
             addedAt: row.createdAt.toISOString(),
             product: card,
         };
@@ -131,7 +162,7 @@ function summarise(items: CartItemView[]): CartView['summary'] {
         if (!card?.isPurchasable || !card.price) continue;
         purchasableCount += 1;
         const current = totals.get(card.price.currency) ?? new Prisma.Decimal(0);
-        totals.set(card.price.currency, current.plus(card.price.amount));
+        totals.set(card.price.currency, current.plus(new Prisma.Decimal(card.price.amount).times(item.quantity)));
     }
     return {
         itemCount: items.length,

@@ -79,7 +79,7 @@ function build(o: {
                 { countryCode: 'IN', marketId: 'm-in' }, { countryCode: 'US', marketId: 'm-us' }, { countryCode: 'GB', marketId: 'm-uk' },
             ]),
         },
-        sku: { findFirst: jest.fn(async () => ({ id: 'sku-1' })) },
+        sku: { findMany: jest.fn(async () => [{ id: 'sku-1' }]) },
     };
     return { repo: new OrderWriteRepository(prisma as never), prisma };
 }

@@ -12,7 +12,7 @@ const silentLogger = { info: () => undefined, warn: () => undefined, error: () =
 
 const sale = (over: Record<string, unknown> = {}) => ({
     productId: 'p1', variantId: null, marketId: 'm-in', currency: 'INR', unitPrice: '2499.00',
-    availability: 'IN_STOCK', unavailableReason: null, ...over,
+    availability: 'IN_STOCK', unavailableReason: null, availableUnits: 1, ...over,
 });
 
 const gst = {
@@ -33,6 +33,10 @@ function build(opts: {
         placeOrder: jest.fn(async () => ({
             orderId: 'o1', skuId: 's1', reservationId: 'r1', organizationId: null, marketId: 'm-in',
             unitPrice: '2499.00', amount: '2499.00', currency: 'INR', costOfGoods: null, expiresAt: '2026-11-18T10:15:00.000Z',
+            lines: [{
+                lineId: 'l1', position: 1, productId: 'p1', variantId: null, quantity: 1,
+                unitPrice: '2499.00', subtotal: '2499.00', lineTotal: '2499.00', skuIds: ['s1'], reservationIds: ['r1'],
+            }],
         })),
     };
     const addresses = {
@@ -78,6 +82,12 @@ describe('CheckoutService.quote', () => {
             unitPrice: '2499.00', subtotal: '2231.25', taxType: 'GST', taxRate: '12.000', taxAmount: '267.75',
             shippingAmount: '0.00', totalAmount: '2499.00',
             availability: 'IN_STOCK', unavailableReason: null, billingAddressRequired: false,
+            lines: [{
+                productId: 'p1', variantId: null, quantity: 1, unitPrice: '2499.00', lineSubtotal: '2499.00',
+                taxType: 'GST', taxRate: '12.000', taxAmount: '267.75', shippingAmount: '0.00', lineTotal: '2499.00',
+                availability: 'IN_STOCK', unavailableReason: null,
+            }],
+            totals: { subtotal: '2499.00', taxAmount: '267.75', shippingAmount: '0.00', discountAmount: '0.00', totalAmount: '2499.00' },
         });
         // tax is computed for the billing country and state, from the quoted unit price
         expect(tax.estimate).toHaveBeenCalledWith({

@@ -1,6 +1,11 @@
 import type { Request, RequestHandler } from 'express';
 import { asyncHandler } from '@hitbox/shared';
-import { addCartItemSchema, cartItemIdParamSchema, cartMarketQuerySchema } from '../dto/cart.dto';
+import {
+    addCartItemSchema,
+    cartItemIdParamSchema,
+    cartMarketQuerySchema,
+    updateCartItemSchema,
+} from '../dto/cart.dto';
 import type { CartService } from '../service/cart.service';
 import type { OrderBuyerResolver } from './order-shipment.controller';
 
@@ -26,6 +31,14 @@ export class CartController {
         const { marketId } = cartMarketQuerySchema.parse(req.query);
         const { item, created } = await this.service.add(this.userIdOf(req), dto, marketId);
         res.status(created ? 201 : 200).json({ data: item });
+    });
+
+    /** PATCH /cart/:itemId 🔒 — change the quantity of a row. */
+    update: RequestHandler = asyncHandler(async (req, res) => {
+        const { itemId } = cartItemIdParamSchema.parse(req.params);
+        const { quantity } = updateCartItemSchema.parse(req.body);
+        const { marketId } = cartMarketQuerySchema.parse(req.query);
+        res.json({ data: await this.service.setQuantity(this.userIdOf(req), itemId, quantity, marketId) });
     });
 
     /** DELETE /cart/:itemId 🔒 */

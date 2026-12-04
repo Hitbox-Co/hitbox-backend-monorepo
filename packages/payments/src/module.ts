@@ -77,6 +77,11 @@ export interface PaymentsModuleDeps {
      */
     tax?: ITaxEstimator | undefined;
     /**
+     * Allow one order to hold several lines or units (MULTI_ITEM_CHECKOUT_ENABLED).
+     * Off until packing, shipping and claims work unit by unit (phase 4).
+     */
+    multiItemEnabled?: boolean | undefined;
+    /**
      * Media: buyer photos on a return. Optional — without a bucket a buyer
      * cannot place a physical return (it requires photos), and existing
      * photos are listed without URLs.
@@ -155,6 +160,7 @@ export function createPaymentsModule(deps: PaymentsModuleDeps): PaymentsModule {
         holdSeconds: deps.holdSeconds ?? 900,
         addresses: deps.addresses,
         tax: deps.tax,
+        multiItemEnabled: deps.multiItemEnabled,
     });
 
     const refundService = new RefundService({

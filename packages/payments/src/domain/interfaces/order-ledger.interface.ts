@@ -10,37 +10,64 @@
  * webhook the provider may deliver more than once.
  */
 
-export interface PlaceOrderInput {
-    buyerId: string;
+/** One line of the basket being bought. */
+export interface BasketLineInput {
     productId: string;
     variantId?: string | null;
-    marketId?: string | null;
     quantity: number;
-    /** Seconds the serialized unit is held while the buyer pays. */
+}
+
+export interface PlaceOrderInput {
+    buyerId: string;
+    /** One or more lines. Everything is held or nothing is: see `placeOrder`. */
+    lines: BasketLineInput[];
+    marketId?: string | null;
+    /** Seconds the serialized units are held while the buyer pays. */
     holdSeconds: number;
     termsAccepted: boolean;
     shippingAddressId?: string | null;
     billingAddressId?: string | null;
+    /** Optional client Idempotency-Key, unique per buyer: a replay returns the same order. */
+    clientRequestKey?: string | null;
+}
+
+export interface PlacedOrderLine {
+    lineId: string;
+    position: number;
+    productId: string;
+    variantId: string | null;
+    quantity: number;
+    unitPrice: string;
+    subtotal: string;
+    lineTotal: string;
+    /** One held unit per quantity. */
+    skuIds: string[];
+    reservationIds: string[];
 }
 
 export interface PlacedOrder {
     orderId: string;
-    /** The unit being held for this order. */
+    /** The first unit held, for callers that predate multi-item orders. */
     skuId: string;
     reservationId: string;
     organizationId: string | null;
     marketId: string | null;
+    /** The first line's unit price, for callers that predate multi-item orders. */
     unitPrice: string;
+    /** The grand total the card is charged: the sum of the lines. */
     amount: string;
     currency: string;
     costOfGoods: string | null;
     expiresAt: string;
+    lines: PlacedOrderLine[];
 }
 
 export interface QuoteSaleInput {
     productId: string;
     variantId?: string | null;
     marketId?: string | null;
+    /** Units wanted (default 1): the answer says whether that many are free. */
+    quantity?: number;
     /**
      * Only used when `marketId` is absent: the server's backup for picking the
      * market (buyer's preferred market, then their address country, then the
@@ -61,6 +88,8 @@ export interface QuotedSale {
     unitPrice: string;
     availability: 'IN_STOCK' | 'SOLD_OUT' | 'NOT_ON_SALE';
     unavailableReason: 'NOT_PUBLISHED' | 'NOT_OPEN_YET' | 'CLOSED' | 'SOLD_OUT' | null;
+    /** Free units right now, counted only up to the quantity asked about. */
+    availableUnits: number;
 }
 
 export interface IOrderLedger {
@@ -117,7 +146,12 @@ export interface IOrderLedger {
         organizationId: string | null;
         skuId: string | null;
         claimId: string | null;
+        /** The order's grand total. */
         amount: string;
+        /** PROCESSED refunds so far, across all lines. */
+        refundedAmount: string;
+        /** How many lines the order has. */
+        lineCount: number;
         currency: string;
         gateway: string;
         /** When the item was delivered — starts the return window. Null until then. */
@@ -125,20 +159,30 @@ export interface IOrderLedger {
     } | null>;
 
     /**
-     * The unit an unpaid order is still holding, if the hold has not expired
-     * — what resuming a checkout needs. Null once it has lapsed.
+     * The units an unpaid order is still holding, if the holds have not expired
+     * — what resuming a checkout needs. Null once they have lapsed.
+     * `reservationId`/`skuId` are the first unit; `units` lists every one.
      */
-    findLiveHold(orderId: string): Promise<{ reservationId: string; skuId: string; expiresAt: Date } | null>;
+    findLiveHold(orderId: string): Promise<{
+        reservationId: string;
+        skuId: string;
+        expiresAt: Date;
+        units: { reservationId: string; skuId: string; orderLineId: string | null }[];
+    } | null>;
 
     /**
-     * The buyer's unpaid order for this drop (and variant) whose hold is still
-     * live, if any — so a retried checkout lands on the same order instead of
-     * holding a second unit. Null when there is none.
+     * The buyer's unpaid order for this exact basket (same lines, same market)
+     * whose holds are still live, if any — so a retried checkout lands on the
+     * same order instead of holding a second set of units. A client
+     * `Idempotency-Key` is checked first and returns that order whatever its
+     * state; reusing a key for a different basket throws
+     * `ORDERS_CHECKOUT_KEY_REUSED`. Null when there is none.
      */
     findOpenCheckout(input: {
         buyerId: string;
-        productId: string;
-        variantId: string | null;
+        lines: { productId: string; variantId: string | null; quantity: number }[];
+        marketId: string | null;
+        clientRequestKey?: string | null;
     }): Promise<string | null>;
 
     /** Releases every hold that has passed its expiry. Returns how many. */

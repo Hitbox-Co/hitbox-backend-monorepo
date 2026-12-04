@@ -212,6 +212,17 @@ const envSchema = z.object({
      */
     INVENTORY_HOLD_SECONDS: z.coerce.number().int().positive().default(900),
     /**
+     * Whether one order may hold several lines or several units of a line.
+     * Off by default: the checkout, stock holds, tax, invoice and refunds handle
+     * baskets, but packing, shipping and the NFC claim still work one unit per
+     * order, so a multi-unit order could be paid for and not shipped. Turn it on
+     * only when fulfilment (phase 4 of the multi-item rollout) is deployed.
+     */
+    MULTI_ITEM_CHECKOUT_ENABLED: z
+        .enum(['true', 'false'])
+        .default('false')
+        .transform((value) => value === 'true'),
+    /**
      * Days after delivery (`Order.deliveredAt`) during which an item may be
      * returned. After it closes no return can be placed — by the buyer or by
      * staff — and a buyer cannot request any refund on that delivered order.

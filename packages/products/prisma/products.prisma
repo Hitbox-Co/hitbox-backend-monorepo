@@ -90,6 +90,7 @@ model Drop {
   contentBundles   ContentBundle[]
   evolutionRules   EvolutionRule[]
   orders           Order[]
+  orderLines       OrderLine[]
   royaltyRules     RoyaltyRule[]
   wishlistItems    WishlistItem[]
   cartItems        CartItem[]
@@ -144,6 +145,7 @@ model DropVariant {
   // ── Cross-module back-relations ───────────────────────────────────────────
   skus          Sku[]
   orders        Order[]
+  orderLines    OrderLine[]
   wishlistItems WishlistItem[]
   cartItems     CartItem[]
   /// Vendor supply, per variant — see packages/supply.

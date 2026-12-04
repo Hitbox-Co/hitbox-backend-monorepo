@@ -54,7 +54,12 @@ export class PaymentsController {
     checkout: RequestHandler = asyncHandler(async (req, res) => {
         const dto = checkoutSchema.parse(req.body);
         const buyerId = this.deps.resolveBuyer(req);
-        res.status(201).json({ data: await this.deps.checkout.checkout(dto, buyerId) });
+        // Optional `Idempotency-Key`: a replay of the same key returns the same order.
+        const header = req.header('idempotency-key')?.trim();
+        const clientRequestKey = header ? header.slice(0, 100) : null;
+        res.status(201).json({
+            data: await this.deps.checkout.checkout(dto, buyerId, { clientRequestKey }),
+        });
     });
 
     /** POST /checkout/quote — the price the buyer will pay, with no side effects. */

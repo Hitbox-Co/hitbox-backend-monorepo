@@ -14,7 +14,8 @@ const dec = (v: string) => new Prisma.Decimal(v);
 function build(opts: {
     product?: Record<string, unknown> | null;
     price?: Record<string, unknown> | null;
-    sku?: unknown;
+    /** Free units, as the lookup returns them. Default: one. */
+    sku?: unknown[];
 } = {}) {
     const product =
         opts.product === undefined
@@ -27,7 +28,7 @@ function build(opts: {
     const prisma = {
         drop: { findUnique: jest.fn(async () => product) },
         dropPrice: { findFirst: jest.fn(async () => price), findMany: jest.fn(async () => (price ? [{ marketId: 'm-in' }] : [])) },
-        sku: { findFirst: jest.fn(async () => (opts.sku === undefined ? { id: 'sku-1' } : opts.sku)) },
+        sku: { findMany: jest.fn(async () => (opts.sku === undefined ? [{ id: 'sku-1' }] : opts.sku)) },
         order: { create: jest.fn() },
         inventoryReservation: { create: jest.fn() },
         $transaction: jest.fn(),
@@ -49,7 +50,7 @@ describe('OrderWriteRepository.quote', () => {
     });
 
     it('SOLD_OUT when no unit is free, and still returns the price', async () => {
-        const { repo } = build({ sku: null });
+        const { repo } = build({ sku: [] });
         await expect(repo.quote(params)).resolves.toMatchObject({
             availability: 'SOLD_OUT', unavailableReason: 'SOLD_OUT', currency: 'INR',
         });
@@ -65,7 +66,7 @@ describe('OrderWriteRepository.quote', () => {
         });
         await expect(repo.quote(params)).resolves.toMatchObject({ availability: 'NOT_ON_SALE', unavailableReason: reason });
         // no need to probe stock for something that is not on sale
-        expect(prisma.sku.findFirst).not.toHaveBeenCalled();
+        expect(prisma.sku.findMany).not.toHaveBeenCalled();
     });
 
     it('an unknown, switched-off or archived drop is 404 ORDERS_NOT_FOUND', async () => {
@@ -87,7 +88,7 @@ describe('OrderWriteRepository.quote', () => {
             // the variant's own price, or the drop-level one when it has none
             where: expect.objectContaining({ dropId: 'p1', AND: [{ OR: [{ variantId: 'v1' }, { variantId: null }] }], marketId: 'm-in', status: 'ACTIVE' }),
         }));
-        expect(prisma.sku.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        expect(prisma.sku.findMany).toHaveBeenCalledWith(expect.objectContaining({
             where: expect.objectContaining({
                 productId: 'p1', variantId: 'v1', isActive: true, claimedStatus: 'UNCLAIMED', orders: { none: {} },
             }),
@@ -108,7 +109,34 @@ describe('OrderLedgerAdapter.quoteSale', () => {
         const { adapter } = build();
         await expect(adapter.quoteSale({ productId: 'p1' })).resolves.toEqual({
             productId: 'p1', variantId: null, marketId: 'm-in', currency: 'INR', unitPrice: '2499.00',
-            availability: 'IN_STOCK', unavailableReason: null,
+            availability: 'IN_STOCK', unavailableReason: null, availableUnits: 1,
         });
+    });
+});
+
+describe('OrderWriteRepository.quote: several units', () => {
+    it('asks for as many free units as the buyer wants and reports how many exist', async () => {
+        const { repo, prisma } = build({ sku: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] });
+        const quote = await repo.quote({ ...params, quantity: 3 });
+        expect(prisma.sku.findMany).toHaveBeenCalledWith(expect.objectContaining({ take: 3 }));
+        expect(quote).toMatchObject({ availability: 'IN_STOCK', availableUnits: 3 });
+    });
+
+    it('wanting three when two are free is SOLD_OUT for that basket, with the count that is free', async () => {
+        const { repo } = build({ sku: [{ id: 'a' }, { id: 'b' }] });
+        await expect(repo.quote({ ...params, quantity: 3 })).resolves.toMatchObject({
+            availability: 'SOLD_OUT', unavailableReason: 'SOLD_OUT', availableUnits: 2,
+        });
+    });
+
+    it('defaults to one unit', async () => {
+        const { repo, prisma } = build();
+        await repo.quote(params);
+        expect(prisma.sku.findMany).toHaveBeenCalledWith(expect.objectContaining({ take: 1 }));
+    });
+
+    it('a drop that is not on sale reports no units', async () => {
+        const { repo } = build({ product: { id: 'p1', name: 'Tee', status: 'DRAFT', isActive: true, archivedAt: null, organizationId: null, releaseStart: null, releaseEnd: null } });
+        await expect(repo.quote(params)).resolves.toMatchObject({ availability: 'NOT_ON_SALE', availableUnits: 0 });
     });
 });

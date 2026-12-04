@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { Prisma } from '@hitbox/database';
 import type { PrismaClient } from '@hitbox/database';
 import { AppError } from '@hitbox/shared';
-import { ORDERS_ERROR_CODES } from '../constants/orders.constant';
+import { BASKET_ERROR_CODES, ORDERS_ERROR_CODES } from '../constants/orders.constant';
+import { basketKey, normaliseBasket } from '../domain/checkout-key';
+import type { BasketLine } from '../domain/checkout-key';
 import { chooseMarket } from '../domain/market-resolution';
 import { recordStatusChange } from './order-history';
 import { lockSku, unitTakenByAnotherOrder } from './sku-lock';
@@ -52,27 +54,41 @@ const priceVariantWhere = (variantId: string | null): Prisma.DropPriceWhereInput
 
 export interface PlaceOrderParams {
     buyerId: string;
-    productId: string;
-    variantId: string | null;
+    /** The basket: one or more lines. Duplicate drop+variant lines are merged. */
+    lines: BasketLine[];
     marketId: string | null;
-    quantity: number;
     holdSeconds: number;
     termsAccepted: boolean;
     shippingAddressId: string | null;
     billingAddressId: string | null;
+    /** Optional client Idempotency-Key, unique per buyer. */
+    clientRequestKey?: string | null;
     now: Date;
+}
+
+export interface PlacedLine {
+    lineId: string;
+    position: number;
+    productId: string;
+    variantId: string | null;
+    quantity: number;
+    unitPrice: Prisma.Decimal;
+    subtotal: Prisma.Decimal;
+    lineTotal: Prisma.Decimal;
+    costOfGoods: Prisma.Decimal | null;
+    /** One held unit per quantity. */
+    skuIds: string[];
+    reservationIds: string[];
 }
 
 export interface PlaceOrderResult {
     orderId: string;
-    skuId: string;
-    reservationId: string;
+    lines: PlacedLine[];
     organizationId: string | null;
     marketId: string | null;
-    unitPrice: Prisma.Decimal;
+    /** The grand total the card is charged: the sum of the lines. */
     amount: Prisma.Decimal;
     currency: string;
-    costOfGoods: Prisma.Decimal | null;
     expiresAt: Date;
 }
 
@@ -84,6 +100,8 @@ export interface QuoteSaleResult {
     unitPrice: Prisma.Decimal;
     availability: 'IN_STOCK' | 'SOLD_OUT' | 'NOT_ON_SALE';
     unavailableReason: 'NOT_PUBLISHED' | 'NOT_OPEN_YET' | 'CLOSED' | 'SOLD_OUT' | null;
+    /** Free units right now, counted only up to the quantity asked about. */
+    availableUnits: number;
 }
 
 /** Why a drop cannot be bought right now, or null when its window is open. */
@@ -163,6 +181,8 @@ export class OrderWriteRepository {
         productId: string;
         variantId: string | null;
         marketId: string | null;
+        /** How many units the buyer wants; the quote says whether that many are free. Default 1. */
+        quantity?: number;
         now: Date;
     } & MarketHints): Promise<QuoteSaleResult> {
         const product = await this.loadSellableProduct(params.productId);
@@ -178,15 +198,18 @@ export class OrderWriteRepository {
 
         const closed = saleWindowProblem(product, params.now);
         if (closed) {
-            return { ...base, availability: 'NOT_ON_SALE', unavailableReason: closed.reason };
+            return { ...base, availability: 'NOT_ON_SALE', unavailableReason: closed.reason, availableUnits: 0 };
         }
-        const sku = await this.prisma.sku.findFirst({
+        const wanted = Math.max(params.quantity ?? 1, 1);
+        const free = await this.prisma.sku.findMany({
             where: availableSkuWhere(params, params.now),
             select: { id: true },
+            take: wanted,
         });
-        return sku
-            ? { ...base, availability: 'IN_STOCK', unavailableReason: null }
-            : { ...base, availability: 'SOLD_OUT', unavailableReason: 'SOLD_OUT' };
+        // Asking for three with two free is "sold out" for that basket; the count says by how much.
+        return free.length >= wanted
+            ? { ...base, availability: 'IN_STOCK', unavailableReason: null, availableUnits: free.length }
+            : { ...base, availability: 'SOLD_OUT', unavailableReason: 'SOLD_OUT', availableUnits: free.length };
     }
 
     /** The drop, or a 404 when it is missing, switched off or archived. */
@@ -285,6 +308,58 @@ export class OrderWriteRepository {
             distinct: ['marketId'],
         });
         const pricedMarketIds = rows.map((r) => r.marketId).filter((id): id is string => !!id);
+        return this.pickMarket(pricedMarketIds, params);
+    }
+
+    /**
+     * One market for a whole basket. Every line must be sold in it, because a
+     * single charge has a single currency: the market is picked from the markets
+     * ALL lines are priced in. No common market → the basket cannot be bought as
+     * one order, and the buyer is told which items to split.
+     */
+    private async resolveSharedMarketId(
+        lines: BasketLine[],
+        params: { now: Date } & MarketHints,
+    ): Promise<string | null> {
+        const perLine = await Promise.all(
+            lines.map(async (line) => {
+                const rows = await this.prisma.dropPrice.findMany({
+                    where: {
+                        dropId: line.productId,
+                        AND: [priceVariantWhere(line.variantId)],
+                        status: 'ACTIVE',
+                        effectiveFrom: { lte: params.now },
+                        OR: [{ effectiveTo: null }, { effectiveTo: { gt: params.now } }],
+                        market: { isActive: true, archivedAt: null },
+                    },
+                    select: { marketId: true },
+                    distinct: ['marketId'],
+                });
+                return new Set(rows.map((r) => r.marketId).filter((id): id is string => !!id));
+            }),
+        );
+        const common = [...(perLine[0] ?? new Set<string>())].filter((id) =>
+            perLine.every((set) => set.has(id)),
+        );
+        if (common.length === 0) {
+            // A line with no price anywhere reports the plain NO_PRICE; otherwise
+            // the items simply have no market in common.
+            const unpriced = lines.find((_, i) => (perLine[i]?.size ?? 0) === 0);
+            if (unpriced) return null;
+            throw AppError.badRequest(
+                'These items are not all sold in the same market. Buy them in separate orders.',
+                ORDERS_ERROR_CODES.NO_PRICE,
+                { productIds: lines.map((l) => l.productId) },
+            );
+        }
+        return this.pickMarket(common, params);
+    }
+
+    /** Chooses among markets the item(s) are priced in; see chooseMarket. */
+    private async pickMarket(
+        pricedMarketIds: string[],
+        params: MarketHints,
+    ): Promise<string | null> {
         // One market (or none): nothing to decide, skip the other lookups.
         if (pricedMarketIds.length <= 1) return pricedMarketIds[0] ?? null;
 
@@ -342,153 +417,282 @@ export class OrderWriteRepository {
     }
 
     /**
-     * Creates the order and holds one serialized unit for it, atomically.
+     * Creates one order for a basket and holds every unit it needs, atomically.
      *
-     * The interesting part is unit selection. A SKU is available when it is
-     * active, unclaimed, not already assigned to an order, and not held by a
-     * live reservation. That last condition is the race: two buyers hitting
-     * checkout on the last unit of 500 will both *read* it as free. The
-     * conditional `updateMany` on the reservation (create-then-verify below)
-     * is what makes exactly one of them win, rather than a `SELECT … FOR
-     * UPDATE` that would serialise every checkout on the drop.
+     * Atomic means all or nothing: the order, its lines and every hold are
+     * written in ONE transaction, and a line that cannot be fully reserved
+     * throws, which rolls the lot back. There is never an order holding some of
+     * a basket's units, and never units held for an order that does not exist.
+     *
+     * Overselling is prevented by the unit selection itself. Each line takes its
+     * units with `SELECT … FOR UPDATE SKIP LOCKED`: a unit another checkout is
+     * in the middle of taking is skipped (not waited for, so two baskets can
+     * never deadlock on each other), and two concurrent buyers of the last units
+     * of a drop are each handed different ones, or one is told it is sold out.
+     * A row lock held to the end of this transaction is what a rival's `SKIP
+     * LOCKED` sees; a rival that starts after we commit sees our reservation.
+     * Holds are written line by line so a later line of the same basket cannot
+     * pick a unit an earlier line already took.
+     *
+     * Rules checked before anything is written: every drop is on sale; all lines
+     * belong to one organization (one charge goes to one gateway account); all
+     * lines are priced in one market, so the basket has one currency.
      */
     async placeOrder(params: PlaceOrderParams): Promise<PlaceOrderResult> {
-        const product = await this.loadSellableProduct(params.productId);
-        const closed = saleWindowProblem(product, params.now);
-        if (closed) {
+        const basket = normaliseBasket(params.lines);
+        if (basket.length === 0) {
+            throw AppError.badRequest('Add at least one item.', ORDERS_ERROR_CODES.NOT_PURCHASABLE);
+        }
+
+        const products = new Map<string, PurchasableProduct>();
+        for (const line of basket) {
+            if (products.has(line.productId)) continue;
+            const product = await this.loadSellableProduct(line.productId);
+            const closed = saleWindowProblem(product, params.now);
+            if (closed) {
+                throw AppError.badRequest(closed.message, ORDERS_ERROR_CODES.NOT_PURCHASABLE, {
+                    ...closed.details,
+                    productId: line.productId,
+                });
+            }
+            products.set(line.productId, product);
+        }
+
+        const organizationIds = new Set([...products.values()].map((p) => p.organizationId));
+        if (organizationIds.size > 1) {
             throw AppError.badRequest(
-                closed.message,
-                ORDERS_ERROR_CODES.NOT_PURCHASABLE,
-                closed.details,
+                'These items are sold by different brands. Buy them in separate orders.',
+                BASKET_ERROR_CODES.MIXED_ORGANIZATIONS,
+                { productIds: [...products.keys()] },
             );
         }
-        const price = await this.findCurrentPrice(params);
+        const organizationId = [...organizationIds][0] ?? null;
 
-        const unitPrice = price.amount ?? new Prisma.Decimal(0);
-        const amount = unitPrice.times(params.quantity);
-        const expiresAt = new Date(params.now.getTime() + params.holdSeconds * 1000);
-
-        return this.prisma.$transaction(async (tx) => {
-            // A unit nobody else holds. `orders: { none: {} }` covers units
-            // already allocated; the reservation clause covers units mid-
-            // checkout. Ordered by serial so the lowest available number goes
-            // out first, which is what buyers expect of a numbered edition.
-            const sku = await tx.sku.findFirst({
-                where: availableSkuWhere(params, params.now),
-                select: { id: true },
-                orderBy: { serialNumber: 'asc' },
-            });
-
-            if (!sku) {
-                throw AppError.conflict(
-                    'Every unit of this drop is sold or being bought right now.',
-                    ORDERS_ERROR_CODES.OUT_OF_STOCK,
-                );
-            }
-
-            // Serialises against a late settlement or a packing swap on the
-            // same unit (see sku-lock.ts); the live-hold count below then sees
-            // their committed result.
-            await lockSku(tx, sku.id);
-
-            const orderId = randomUUID();
-            await tx.order.create({
-                data: {
-                    id: orderId,
+        // One market for the whole basket, then each line priced in it.
+        const marketId = params.marketId ?? (await this.resolveSharedMarketId(basket, params));
+        const priced = await Promise.all(
+            basket.map(async (line, index) => {
+                const price = await this.findCurrentPrice({
+                    productId: line.productId,
+                    variantId: line.variantId,
+                    marketId,
+                    now: params.now,
                     buyerId: params.buyerId,
-                    productId: params.productId,
-                    variantId: params.variantId,
-                    // Left null until settlement: the order does not own a
-                    // unit while it is only holding one.
-                    skuId: null,
-                    quantity: params.quantity,
-                    organizationId: product.organizationId,
-                    marketId: price.marketId,
-                    status: 'PENDING_PAYMENT',
+                    shippingAddressId: params.shippingAddressId,
+                    billingAddressId: params.billingAddressId,
+                });
+                const unitPrice = price.amount ?? new Prisma.Decimal(0);
+                const subtotal = unitPrice.times(line.quantity);
+                return {
+                    line,
+                    position: index + 1,
+                    price,
                     unitPrice,
-                    amount,
-                    currency: price.market.currency,
-                    gateway: 'STRIPE',
-                    termsAcceptedAt: params.termsAccepted ? params.now : null,
-                    placedAt: params.now,
-                    updatedAt: params.now,
-                },
-            });
-            await recordStatusChange(tx, {
-                orderId, from: null, to: 'PENDING_PAYMENT', source: 'CHECKOUT',
-                actorId: params.buyerId, at: params.now,
-            });
+                    subtotal,
+                    // Shipping, tax and discount snapshots arrive with phase 2; until then a
+                    // line total is its tax-inclusive subtotal.
+                    lineTotal: subtotal,
+                };
+            }),
+        );
+        const currency = priced[0]!.price.market.currency;
+        const amount = priced.reduce((sum, p) => sum.plus(p.lineTotal), new Prisma.Decimal(0));
+        const totalUnits = basket.reduce((sum, l) => sum + l.quantity, 0);
+        const expiresAt = new Date(params.now.getTime() + params.holdSeconds * 1000);
+        const nowSql = params.now.toISOString();
 
-            const reservationId = randomUUID();
-            await tx.inventoryReservation.create({
-                data: {
-                    id: reservationId,
+        try {
+            return await this.prisma.$transaction(async (tx) => {
+                const orderId = randomUUID();
+                const first = priced[0]!;
+                await tx.order.create({
+                    data: {
+                        id: orderId,
+                        buyerId: params.buyerId,
+                        // Legacy single-item columns mirror the first line, so readers that
+                        // predate order lines keep working. Real data is in OrderLine.
+                        productId: first.line.productId,
+                        variantId: first.line.variantId,
+                        // Left null until settlement: the order does not own a
+                        // unit while it is only holding one.
+                        skuId: null,
+                        quantity: totalUnits,
+                        unitPrice: first.unitPrice,
+                        organizationId,
+                        marketId: first.price.marketId,
+                        status: 'PENDING_PAYMENT',
+                        amount,
+                        subtotalAmount: amount,
+                        currency,
+                        gateway: 'STRIPE',
+                        termsAcceptedAt: params.termsAccepted ? params.now : null,
+                        checkoutKey: basketKey(basket, params.marketId),
+                        clientRequestKey: params.clientRequestKey ?? null,
+                        placedAt: params.now,
+                        updatedAt: params.now,
+                    },
+                });
+                await recordStatusChange(tx, {
+                    orderId, from: null, to: 'PENDING_PAYMENT', source: 'CHECKOUT',
+                    actorId: params.buyerId, at: params.now,
+                });
+
+                const placed: PlacedLine[] = [];
+                for (const p of priced) {
+                    const lineId = randomUUID();
+                    await tx.orderLine.create({
+                        data: {
+                            id: lineId,
+                            orderId,
+                            position: p.position,
+                            productId: p.line.productId,
+                            variantId: p.line.variantId,
+                            quantity: p.line.quantity,
+                            unitPrice: p.unitPrice,
+                            subtotal: p.subtotal,
+                            lineTotal: p.lineTotal,
+                            snapshot: { marketId: p.price.marketId },
+                            createdAt: params.now,
+                        },
+                    });
+
+                    // The units this line needs. SKIP LOCKED: see the method comment.
+                    const units = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+                        SELECT s."id" FROM "Sku" s
+                        WHERE s."productId" = ${p.line.productId}::uuid
+                          ${p.line.variantId ? Prisma.sql`AND s."variantId" = ${p.line.variantId}::uuid` : Prisma.empty}
+                          AND s."isActive" = true
+                          AND s."archivedAt" IS NULL
+                          AND s."claimedStatus" = 'UNCLAIMED'
+                          AND s."resaleBlocked" = false
+                          AND NOT EXISTS (SELECT 1 FROM "Order" o WHERE o."skuId" = s."id")
+                          AND NOT EXISTS (
+                              SELECT 1 FROM "InventoryReservation" r
+                              WHERE r."skuId" = s."id"
+                                AND (r."status" = 'COMMITTED'
+                                     OR (r."status" = 'HELD' AND r."expiresAt" > ${nowSql}::timestamp))
+                          )
+                        ORDER BY s."serialNumber" ASC
+                        LIMIT ${p.line.quantity}
+                        FOR UPDATE OF s SKIP LOCKED
+                    `);
+                    if (units.length < p.line.quantity) {
+                        // Throwing rolls back the order, every line and every hold made so far.
+                        throw AppError.conflict(
+                            p.line.quantity === 1
+                                ? 'Every unit of this drop is sold or being bought right now.'
+                                : `Only ${units.length} of the ${p.line.quantity} units you asked for are available.`,
+                            ORDERS_ERROR_CODES.OUT_OF_STOCK,
+                            {
+                                productId: p.line.productId,
+                                variantId: p.line.variantId,
+                                requested: p.line.quantity,
+                                available: units.length,
+                            },
+                        );
+                    }
+
+                    const reservationIds: string[] = [];
+                    for (const unit of units) {
+                        const reservationId = randomUUID();
+                        await tx.inventoryReservation.create({
+                            data: {
+                                id: reservationId,
+                                orderId,
+                                orderLineId: lineId,
+                                skuId: unit.id,
+                                status: 'HELD',
+                                expiresAt,
+                                createdAt: params.now,
+                            },
+                        });
+                        reservationIds.push(reservationId);
+                    }
+                    placed.push({
+                        lineId,
+                        position: p.position,
+                        productId: p.line.productId,
+                        variantId: p.line.variantId,
+                        quantity: p.line.quantity,
+                        unitPrice: p.unitPrice,
+                        subtotal: p.subtotal,
+                        lineTotal: p.lineTotal,
+                        costOfGoods: p.price.costOfGoods,
+                        skuIds: units.map((u) => u.id),
+                        reservationIds,
+                    });
+                }
+
+                // Belt and braces: no unit may end up with two live holds. The row locks
+                // above make this unreachable through checkout; a legacy path that does
+                // not take them would trip it here instead of overselling.
+                const allSkuIds = placed.flatMap((l) => l.skuIds);
+                const crowded = await tx.inventoryReservation.groupBy({
+                    by: ['skuId'],
+                    where: {
+                        skuId: { in: allSkuIds },
+                        OR: [{ status: 'COMMITTED' }, { status: 'HELD', expiresAt: { gt: params.now } }],
+                    },
+                    _count: { _all: true },
+                    having: { skuId: { _count: { gt: 1 } } },
+                });
+                if (crowded.length > 0) {
+                    throw AppError.conflict(
+                        'Someone else took one of these units a moment ago. Try again.',
+                        ORDERS_ERROR_CODES.OUT_OF_STOCK,
+                    );
+                }
+
+                await this.snapshotAddresses(tx, {
                     orderId,
-                    skuId: sku.id,
-                    status: 'HELD',
-                    expiresAt,
-                    createdAt: params.now,
-                },
-            });
+                    buyerId: params.buyerId,
+                    shippingAddressId: params.shippingAddressId,
+                    billingAddressId: params.billingAddressId,
+                    now: params.now,
+                });
 
-            // Verify we are the only live hold on this unit. Two concurrent
-            // checkouts both pass the SELECT above; both insert; exactly one
-            // of them sees a count of 1 here and the other aborts its own
-            // transaction. Cheaper than locking the whole drop, and correct.
-            const liveHolds = await tx.inventoryReservation.count({
-                where: {
-                    skuId: sku.id,
-                    OR: [
-                        { status: 'COMMITTED' },
-                        { status: 'HELD', expiresAt: { gt: params.now } },
-                    ],
-                },
-            });
-            if (liveHolds > 1) {
+                return {
+                    orderId,
+                    lines: placed,
+                    organizationId,
+                    marketId: first.price.marketId,
+                    amount,
+                    currency,
+                    expiresAt,
+                };
+                // Many sequential queries. Prisma's default 5 s limit is too tight when the
+                // database is a network hop away (hosted Postgres): the transaction expired
+                // on its last step and the buyer got a 500.
+            }, { maxWait: 10_000, timeout: 20_000 });
+        } catch (error) {
+            // Same client key, raced by a second request: the unique index decided.
+            if (
+                error instanceof Prisma.PrismaClientKnownRequestError &&
+                error.code === 'P2002' &&
+                String(error.meta?.target ?? '').includes('clientRequestKey')
+            ) {
                 throw AppError.conflict(
-                    'Someone else took this unit a moment ago. Try again.',
-                    ORDERS_ERROR_CODES.OUT_OF_STOCK,
+                    'This checkout was already submitted.',
+                    BASKET_ERROR_CODES.CHECKOUT_KEY_REUSED,
                 );
             }
-
-            await this.snapshotAddresses(tx, {
-                orderId,
-                buyerId: params.buyerId,
-                shippingAddressId: params.shippingAddressId,
-                billingAddressId: params.billingAddressId,
-                now: params.now,
-            });
-
-            return {
-                orderId,
-                skuId: sku.id,
-                reservationId,
-                organizationId: product.organizationId,
-                marketId: price.marketId,
-                unitPrice,
-                amount,
-                currency: price.market.currency,
-                costOfGoods: price.costOfGoods,
-                expiresAt,
-            };
-            // About ten sequential queries. Prisma's default 5 s limit is too
-            // tight when the database is a network hop away (hosted Postgres):
-            // the transaction expired on its last step and the buyer got a 500.
-        }, { maxWait: 10_000, timeout: 20_000 });
+            throw error;
+        }
     }
 
     /**
-     * Settlement: the order becomes PAID and its unit COMMITTED.
+     * Settlement: the order becomes PAID and every unit it holds becomes its own.
      *
      * Returns false — and the payments module parks the money for review —
-     * when the order is no longer waiting for payment, or its unit now belongs
-     * to someone else. In both cases **nothing is committed**:
+     * when the order is no longer waiting for payment, or any unit now belongs
+     * to someone else. In both cases **nothing is committed**: the units are
+     * committed all together or not at all, in one transaction.
      *
-     *   - The order is checked *first*. Committing the hold of an order that
-     *     was already cancelled would lock its unit off sale forever.
-     *   - The unit is locked, then checked for another owner. A late payment
-     *     on an expired hold must not commit a unit a newer checkout has
-     *     taken — that is the same piece sold twice.
+     *   - The order is checked *first*. Committing the holds of an order that
+     *     was already cancelled would lock its units off sale forever.
+     *   - Every unit is locked (in id order, so two settlements cannot deadlock),
+     *     then checked for another owner. A late payment on an expired hold must
+     *     not commit a unit a newer checkout has taken — the same piece sold twice.
      *
      * A hold that expired (even one the sweeper already RELEASED) is still
      * honoured when nobody else has taken the unit: the buyer paid, the piece
@@ -502,52 +706,93 @@ export class OrderWriteRepository {
                 async (tx) => {
                     const order = await tx.order.findFirst({
                         where: { id: input.orderId, status: 'PENDING_PAYMENT' },
-                        select: { id: true, buyerId: true, productId: true, variantId: true },
+                        select: {
+                            id: true,
+                            buyerId: true,
+                            productId: true,
+                            variantId: true,
+                            lines: { select: { id: true, productId: true, variantId: true } },
+                        },
                     });
                     if (!order) return false;
 
-                    const reservation = await tx.inventoryReservation.findFirst({
+                    const reservations = await tx.inventoryReservation.findMany({
                         where: { orderId: input.orderId },
-                        orderBy: { createdAt: 'desc' },
+                        orderBy: [{ skuId: 'asc' }, { createdAt: 'desc' }],
                     });
-                    if (!reservation) return false;
+                    // One reservation per unit: if a unit was re-held, the newest one counts.
+                    const bySku = new Map<string, (typeof reservations)[number]>();
+                    for (const reservation of reservations) {
+                        if (!bySku.has(reservation.skuId)) bySku.set(reservation.skuId, reservation);
+                    }
+                    // Sorted here, not trusted to the query: every settlement must take its
+                    // unit locks in the same order or two of them can deadlock.
+                    const units = [...bySku.values()].sort((a, b) => (a.skuId < b.skuId ? -1 : a.skuId > b.skuId ? 1 : 0));
+                    if (units.length === 0) return false;
 
-                    await lockSku(tx, reservation.skuId);
-                    const taken = await unitTakenByAnotherOrder(tx, {
-                        skuId: reservation.skuId,
-                        orderId: input.orderId,
-                        now: new Date(),
-                    });
-                    if (taken) {
-                        // Let go of our own stale hold; the order stays
-                        // PENDING_PAYMENT until the unpaid-order sweep cancels it.
-                        await tx.inventoryReservation.updateMany({
-                            where: { id: reservation.id, status: 'HELD' },
-                            data: { status: 'RELEASED' },
+                    const now = new Date();
+                    for (const unit of units) {
+                        await lockSku(tx, unit.skuId);
+                        const taken = await unitTakenByAnotherOrder(tx, {
+                            skuId: unit.skuId,
+                            orderId: input.orderId,
+                            now,
                         });
-                        return false;
+                        if (taken) {
+                            // Let go of our own stale holds; the order stays
+                            // PENDING_PAYMENT until the unpaid-order sweep cancels it.
+                            await tx.inventoryReservation.updateMany({
+                                where: { orderId: input.orderId, status: 'HELD' },
+                                data: { status: 'RELEASED' },
+                            });
+                            return false;
+                        }
                     }
 
-                    await tx.inventoryReservation.update({
-                        where: { id: reservation.id },
+                    await tx.inventoryReservation.updateMany({
+                        where: { id: { in: units.map((u) => u.id) } },
                         data: { status: 'COMMITTED' },
                     });
+                    // An order with exactly one unit also records it on the order itself,
+                    // as before: readers that predate order lines still find it there.
+                    const singleUnit = units.length === 1 ? units[0]! : null;
                     const updated = await tx.order.updateMany({
                         where: { id: input.orderId, status: 'PENDING_PAYMENT' },
                         data: {
                             status: 'PAID',
-                            skuId: reservation.skuId,
+                            ...(singleUnit ? { skuId: singleUnit.skuId } : {}),
                             paidAt: input.settledAt,
                             updatedAt: input.settledAt,
                         },
                     });
                     // Cancelled between our read and this write: undo the commit.
                     if (updated.count === 0) throw new SettlementLost();
+
+                    // Each committed unit becomes a row of its line (packing and the NFC
+                    // claim are tracked per unit). Skipped for holds that predate lines.
+                    for (const unit of units) {
+                        if (!unit.orderLineId) continue;
+                        await tx.orderLineUnit.create({
+                            data: {
+                                id: randomUUID(),
+                                orderLineId: unit.orderLineId,
+                                skuId: unit.skuId,
+                                reservationId: unit.id,
+                                createdAt: input.settledAt,
+                            },
+                        });
+                    }
+
                     // Bought: it leaves the buyer's cart (docs/mobile-app/cart-api.md).
                     // Same transaction, so a paid item is never still "in the cart".
-                    await tx.cartItem.deleteMany({
-                        where: { userId: order.buyerId, productId: order.productId, variantId: order.variantId },
-                    });
+                    const lines = order.lines.length > 0
+                        ? order.lines
+                        : [{ id: '', productId: order.productId, variantId: order.variantId }];
+                    for (const line of lines) {
+                        await tx.cartItem.deleteMany({
+                            where: { userId: order.buyerId, productId: line.productId, variantId: line.variantId },
+                        });
+                    }
                     await recordStatusChange(tx, {
                         orderId: input.orderId, from: 'PENDING_PAYMENT', to: 'PAID', source: 'PAYMENT',
                         at: input.settledAt,
@@ -766,26 +1011,59 @@ export class OrderWriteRepository {
     }
 
     /** The unexpired hold of an order, if it has one — for resuming a checkout. */
-    async findLiveHold(orderId: string): Promise<{ reservationId: string; skuId: string; expiresAt: Date } | null> {
-        const hold = await this.prisma.inventoryReservation.findFirst({
+    async findLiveHold(orderId: string): Promise<{
+        reservationId: string;
+        skuId: string;
+        expiresAt: Date;
+        /** Every unit the order holds (one per reservation). `reservationId`/`skuId` above are the first. */
+        units: { reservationId: string; skuId: string; orderLineId: string | null }[];
+    } | null> {
+        const holds = await this.prisma.inventoryReservation.findMany({
             where: { orderId, status: 'HELD', expiresAt: { gt: new Date() } },
-            orderBy: { createdAt: 'desc' },
-            select: { id: true, skuId: true, expiresAt: true },
+            orderBy: { createdAt: 'asc' },
+            select: { id: true, skuId: true, orderLineId: true, expiresAt: true },
         });
-        return hold ? { reservationId: hold.id, skuId: hold.skuId, expiresAt: hold.expiresAt } : null;
+        const first = holds[0];
+        if (!first) return null;
+        return {
+            reservationId: first.id,
+            skuId: first.skuId,
+            expiresAt: first.expiresAt,
+            units: holds.map((h) => ({ reservationId: h.id, skuId: h.skuId, orderLineId: h.orderLineId })),
+        };
     }
 
-    /** The newest unpaid order of this buyer for this drop/variant that still holds a unit. */
+    /**
+     * The buyer's unpaid order for this exact basket that still holds its units.
+     * A client `Idempotency-Key` is checked first and answers whatever the order's
+     * state, so a replay always returns the same order. Otherwise the basket's
+     * fingerprint (same lines, same market) finds the open one.
+     */
     async findOpenCheckout(input: {
         buyerId: string;
-        productId: string;
-        variantId: string | null;
+        lines: BasketLine[];
+        marketId: string | null;
+        clientRequestKey?: string | null;
     }): Promise<string | null> {
+        if (input.clientRequestKey) {
+            const byKey = await this.prisma.order.findFirst({
+                where: { buyerId: input.buyerId, clientRequestKey: input.clientRequestKey },
+                select: { id: true, checkoutKey: true },
+            });
+            if (byKey) {
+                if (byKey.checkoutKey && byKey.checkoutKey !== basketKey(input.lines, input.marketId)) {
+                    throw AppError.conflict(
+                        'This checkout key was already used for different items.',
+                        BASKET_ERROR_CODES.CHECKOUT_KEY_REUSED,
+                    );
+                }
+                return byKey.id;
+            }
+        }
         const order = await this.prisma.order.findFirst({
             where: {
                 buyerId: input.buyerId,
-                productId: input.productId,
-                variantId: input.variantId,
+                checkoutKey: basketKey(input.lines, input.marketId),
                 status: 'PENDING_PAYMENT',
                 inventoryReservations: { some: { status: 'HELD', expiresAt: { gt: new Date() } } },
             },
@@ -820,10 +1098,12 @@ export class OrderWriteRepository {
                 variantId: true,
                 quantity: true,
                 amount: true,
+                refundedAmount: true,
                 currency: true,
                 gateway: true,
                 deliveredAt: true,
                 drop: { select: { collectionId: true, artistId: true } },
+                _count: { select: { lines: true } },
             },
         });
     }
@@ -854,6 +1134,22 @@ export class OrderWriteRepository {
                 quantity: true,
                 amount: true,
                 currency: true,
+                lines: {
+                    orderBy: { position: 'asc' },
+                    select: {
+                        productId: true,
+                        variantId: true,
+                        quantity: true,
+                        drop: {
+                            select: {
+                                dropPrices: {
+                                    where: { status: 'ACTIVE' },
+                                    select: { marketId: true, variantId: true, costOfGoods: true },
+                                },
+                            },
+                        },
+                    },
+                },
                 drop: {
                     select: {
                         collectionId: true,
@@ -887,6 +1183,22 @@ export class OrderWriteRepository {
                 quantity: true,
                 amount: true,
                 currency: true,
+                lines: {
+                    orderBy: { position: 'asc' },
+                    select: {
+                        productId: true,
+                        variantId: true,
+                        quantity: true,
+                        drop: {
+                            select: {
+                                dropPrices: {
+                                    where: { status: 'ACTIVE' },
+                                    select: { marketId: true, variantId: true, costOfGoods: true },
+                                },
+                            },
+                        },
+                    },
+                },
                 drop: {
                     select: {
                         collectionId: true,
@@ -929,6 +1241,16 @@ export class OrderWriteRepository {
                 currency: true,
                 placedAt: true,
                 drop: { select: { name: true } },
+                lines: {
+                    orderBy: { position: 'asc' },
+                    select: {
+                        productId: true,
+                        quantity: true,
+                        unitPrice: true,
+                        drop: { select: { name: true } },
+                        units: { select: { skuId: true } },
+                    },
+                },
                 buyer: { select: { fullName: true, email: true } },
                 orderAddresss: {
                     // Billing, and only billing: the invoice states where the

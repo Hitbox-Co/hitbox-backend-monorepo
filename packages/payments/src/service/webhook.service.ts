@@ -160,6 +160,10 @@ export class WebhookService {
                     gatewayRef: this.stringField(object, 'id'),
                     gatewayFee: this.feeOf(object),
                     settledAt: this.timestampOf(payload),
+                    // What the provider says it actually took: settlement refuses to
+                    // mark an order paid if this is not the amount the order asked for.
+                    amountMinor: this.receivedMinorOf(object),
+                    currency: this.stringField(object, 'currency'),
                     correlationId,
                 });
                 return;
@@ -167,10 +171,13 @@ export class WebhookService {
             case 'PAYMENT_FAILED': {
                 const transaction = await this.resolveTransaction(object);
                 if (!transaction) return;
+                const cancelled = eventType === 'payment_intent.canceled';
+                const cancellation = this.stringField(object, 'cancellation_reason');
                 await this.deps.paymentService.fail({
                     transaction,
-                    reason:
-                        this.stringField(
+                    reason: cancelled
+                        ? `The payment was cancelled${cancellation ? ` (${cancellation})` : ''}.`
+                        : this.stringField(
                             object['last_payment_error'] as Record<string, unknown> | undefined,
                             'message',
                         ) ?? 'The payment provider declined the charge.',
@@ -279,6 +286,19 @@ export class WebhookService {
             { gatewayRef, transactionId },
             'webhook referenced a charge this platform does not know',
         );
+        return null;
+    }
+
+    /**
+     * The amount the provider actually captured, in minor units. A PaymentIntent
+     * reports `amount_received`; a charge `amount_captured`; both fall back to
+     * `amount`. Null when the object carries none (then settlement skips the check).
+     */
+    private receivedMinorOf(object: Record<string, unknown>): number | null {
+        for (const key of ['amount_received', 'amount_captured', 'amount']) {
+            const value = object[key];
+            if (typeof value === 'number' && Number.isFinite(value)) return value;
+        }
         return null;
     }
 

@@ -7,6 +7,8 @@ export const PAYMENTS_ERROR_CODES = {
     NOT_PURCHASABLE: 'PAYMENTS_NOT_PURCHASABLE',
     /** No unreserved unit is left to hold. */
     OUT_OF_STOCK: 'PAYMENTS_OUT_OF_STOCK',
+    /** More than one line or unit was sent while multi-item checkout is switched off. */
+    MULTI_ITEM_DISABLED: 'PAYMENTS_MULTI_ITEM_DISABLED',
     /** No price is configured for the buyer's market. */
     NO_PRICE: 'PAYMENTS_NO_PRICE',
     /** Resuming payment on an order that is not awaiting payment. */
@@ -139,6 +141,9 @@ export const PAYMENTS_AUDIT_EVENTS = {
 export const STRIPE_EVENT_MAP: Record<string, string> = {
     'payment_intent.succeeded': 'PAYMENT_SUCCEEDED',
     'payment_intent.payment_failed': 'PAYMENT_FAILED',
+    // Cancelled before it was paid (by us, by the buyer, or by Stripe on expiry):
+    // the order is cancelled and every held unit released, the same as a failure.
+    'payment_intent.canceled': 'PAYMENT_FAILED',
     'charge.succeeded': 'PAYMENT_SUCCEEDED',
     'charge.failed': 'PAYMENT_FAILED',
     // The refund object itself, in every state. `charge.refunded` is left

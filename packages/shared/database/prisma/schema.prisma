@@ -1853,7 +1853,25 @@ model Order {
   updatedAt       DateTime
   archivedAt      DateTime?
 
+  // ── Aggregates over the order's lines ─────────────────────────────────────
+  // `amount` above is the grand total the card is charged. These break it down
+  // and are always the sum of the lines (see OrderLine). Tax is already inside
+  // `subtotalAmount` because prices are tax-inclusive; `taxAmount` is the part
+  // of it that is tax, shown, not added.
+  subtotalAmount  Decimal   @default(0) @db.Decimal(12, 2)
+  taxAmount       Decimal   @default(0) @db.Decimal(12, 2)
+  shippingAmount  Decimal   @default(0) @db.Decimal(12, 2)
+  discountAmount  Decimal   @default(0) @db.Decimal(12, 2)
+  /// Total of PROCESSED refunds across all lines. Never above `amount`.
+  refundedAmount  Decimal   @default(0) @db.Decimal(12, 2)
+  /// Fingerprint of (lines, market): a retried checkout with the same basket
+  /// lands on the same open order instead of holding a second set of units.
+  checkoutKey      String?  @db.VarChar(64)
+  /// Optional client-supplied key (Idempotency-Key header), unique per buyer.
+  clientRequestKey String?  @db.VarChar(100)
+
   // ── Own-module back-relations ─────────────────────────────────────────────
+  lines                 OrderLine[]
   orderAddresss         OrderAddress[]
   inventoryReservations InventoryReservation[]
   statusHistory         OrderStatusHistory[]
@@ -1875,6 +1893,84 @@ model Order {
   @@index([organizationId, placedAt])
   @@index([status, placedAt])
   @@index([skuId])
+  @@index([claimId])
+  /// Resuming a retried checkout: this buyer's open order for this basket.
+  @@index([buyerId, checkoutKey, status])
+  @@unique([buyerId, clientRequestKey])
+}
+
+/// One product on an order. An order has one or more lines; each line is priced,
+/// taxed, shipped, reserved and refunded on its own, and the parent `Order`
+/// carries only the sums. Everything money-shaped is a SNAPSHOT taken when the
+/// order was placed, so later changes to a drop's price, a tax rate or a
+/// shipping rule never rewrite a historical order.
+///
+/// Prices are tax-inclusive, so `subtotal` (= unitPrice × quantity) already
+/// contains `taxAmount`:  lineTotal = subtotal + shippingAmount − discountAmount.
+/// `quantity` is how many serialized units the line buys; each unit is its own
+/// InventoryReservation and, once paid, its own OrderLineUnit.
+model OrderLine {
+  id             String       @id @db.Uuid
+  /// Human-readable record id (`oli…`). Unique, never a foreign key —
+  /// the uuid above stays the key. Written by the publicCode client extension.
+  publicCode     String?      @unique @db.VarChar(32)
+  orderId        String       @db.Uuid
+  order          Order        @relation(fields: [orderId], references: [id])
+  /// 1-based order of the line within the order.
+  position       Int
+  productId      String       @db.Uuid
+  drop           Drop         @relation(fields: [productId], references: [id])
+  variantId      String?      @db.Uuid
+  variant        DropVariant? @relation(fields: [variantId], references: [id])
+  quantity       Int
+  unitPrice      Decimal      @db.Decimal(12, 2)
+  subtotal       Decimal      @db.Decimal(12, 2)
+  /// Percent, e.g. 18.000. Snapshot of the rate in force when the order was placed.
+  taxRate        Decimal      @default(0) @db.Decimal(6, 3)
+  /// The tax contained in `subtotal`. Informational: not added again.
+  taxAmount      Decimal      @default(0) @db.Decimal(12, 2)
+  hsnCode        String?
+  shippingAmount Decimal      @default(0) @db.Decimal(12, 2)
+  discountAmount Decimal      @default(0) @db.Decimal(12, 2)
+  lineTotal      Decimal      @db.Decimal(12, 2)
+  /// PROCESSED refunds against this line. Never above `lineTotal`.
+  refundedAmount Decimal      @default(0) @db.Decimal(12, 2)
+  /// Warehouse the line ships from. No foreign key until warehouses exist.
+  warehouseId    String?      @db.Uuid
+  /// What priced it: dropPriceId, shipping rule and provider, tax configuration id.
+  snapshot       Json?
+  createdAt      DateTime
+
+  reservations   InventoryReservation[]
+  units          OrderLineUnit[]
+
+  @@unique([orderId, position])
+  @@index([productId])
+}
+
+/// One physical unit that belongs to an order line, created when payment
+/// settles and the hold becomes the sale. Packing (which unit goes in the
+/// parcel) and the NFC claim are tracked per unit, because an order with three
+/// units is claimed three times, not once.
+model OrderLineUnit {
+  id               String    @id @db.Uuid
+  publicCode       String?   @unique @db.VarChar(32)
+  orderLineId      String    @db.Uuid
+  orderLine        OrderLine @relation(fields: [orderLineId], references: [id])
+  skuId            String    @db.Uuid
+  sku              Sku       @relation(fields: [skuId], references: [id])
+  /// The hold this unit came from. One unit per reservation.
+  reservationId    String?   @unique @db.Uuid
+  unitAssignedAt   DateTime?
+  unitAssignedById String?   @db.Uuid
+  /// Not foreign keys: claims owns that record and a revocation must never be
+  /// blocked by an order row pointing at it (same as Order.claimId).
+  claimId          String?   @db.Uuid
+  claimedAt        DateTime?
+  createdAt        DateTime
+
+  @@index([skuId])
+  @@index([orderLineId])
   @@index([claimId])
 }
 
@@ -1919,6 +2015,9 @@ model InventoryReservation {
   publicCode String? @unique @db.VarChar(32)
   orderId   String            @db.Uuid
   order     Order             @relation(fields: [orderId], references: [id])
+  /// The line this unit is held for. Null only on holds that predate order lines.
+  orderLineId String?         @db.Uuid
+  orderLine   OrderLine?      @relation(fields: [orderLineId], references: [id])
   skuId     String            @db.Uuid
   sku       Sku               @relation(fields: [skuId], references: [id])
   status    ReservationStatus
@@ -1928,6 +2027,7 @@ model InventoryReservation {
   /// One live hold per unit: the partial index cannot be expressed in Prisma,
   /// so the sweeper and the reserve path both filter on (skuId, status).
   @@index([skuId, status])
+  @@index([orderLineId])
   /// The expiry sweeper's scan.
   @@index([status, expiresAt])
 }
@@ -2061,6 +2161,8 @@ model CartItem {
   drop       Drop         @relation(fields: [productId], references: [id])
   variantId  String?      @db.Uuid
   variant    DropVariant? @relation(fields: [variantId], references: [id])
+  /// How many units the buyer wants. Each unit is a distinct serialized piece.
+  quantity   Int          @default(1)
   createdAt  DateTime
   updatedAt  DateTime
 
@@ -2600,6 +2702,7 @@ model Drop {
   contentBundles   ContentBundle[]
   evolutionRules   EvolutionRule[]
   orders           Order[]
+  orderLines       OrderLine[]
   royaltyRules     RoyaltyRule[]
   wishlistItems    WishlistItem[]
   cartItems        CartItem[]
@@ -2654,6 +2757,7 @@ model DropVariant {
   // ── Cross-module back-relations ───────────────────────────────────────────
   skus          Sku[]
   orders        Order[]
+  orderLines    OrderLine[]
   wishlistItems WishlistItem[]
   cartItems     CartItem[]
   /// Vendor supply, per variant — see packages/supply.
@@ -3163,6 +3267,7 @@ model Sku {
   contentUnlocks        ContentUnlock[]
   evolutionEvents       EvolutionEvent[]
   orders                Order[]
+  orderLineUnits        OrderLineUnit[]
   inventoryReservations InventoryReservation[]
   resaleListings        ResaleListing[]
   supportCases          SupportCase[]

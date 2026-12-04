@@ -289,10 +289,11 @@ Places the order and starts the payment, in one call.
 
 | Field | Rules | Default |
 |---|---|---|
-| `productId` | uuid, required | — |
+| `productId` | uuid. Required unless `items` is sent (see [Buying several items in one order](#buying-several-items-in-one-order)) | — |
 | `variantId` | uuid | none (drop without variants) |
+| `items` | 1 to 10 lines, instead of `productId`. **Off until multi-item checkout is switched on** | none |
 | `marketId` | uuid | none: the server picks one ([market fallback](#market-fallback)) |
-| `quantity` | int, **must be 1** | `1` |
+| `quantity` | int 1 to 5 with `productId`. Above 1 only when multi-item checkout is on | `1` |
 | `termsAccepted` | must be the literal `true` | required |
 | `shippingAddressId` | uuid of one of the buyer's saved addresses ([addresses-api.md](addresses-api.md)) | none |
 | `billingAddressId` | uuid of one of the buyer's saved addresses. **Required on a taxed drop**, see [Billing address rule](#billing-address-rule) | none |
@@ -327,8 +328,9 @@ Places the order and starts the payment, in one call.
 ```
 
 **Retrying is safe.** If the buyer already has an **unpaid order for the same
-drop (and variant) whose hold has not expired**, `POST /checkout` returns that
-order instead of placing a new one. This works exactly like
+items (and market) whose holds have not expired**, `POST /checkout` returns that
+order instead of placing a new one. An optional `Idempotency-Key` header does the
+same for a replayed request. This works exactly like
 `POST /checkout/:orderId/resume`: same order, same held unit, same charge. So
 if the response is lost (timeout, app killed, double tap), just send the same
 request again. The server derives the Stripe idempotency key from the order
@@ -677,12 +679,82 @@ for the operator side.
 
 ---
 
+## Buying several items in one order
+
+> **Off by default.** More than one line, or more than one unit of a line, is accepted only
+> when the server runs with `MULTI_ITEM_CHECKOUT_ENABLED=true`. Until then it is refused with
+> `400 PAYMENTS_MULTI_ITEM_DISABLED`, and a single line of one unit works as always. Design,
+> rollout and what is still missing: [../orders/multi-item-orders.md](../orders/multi-item-orders.md).
+
+`POST /checkout` and `POST /checkout/quote` take **`items`** instead of a single `productId`:
+
+```json
+{
+  "items": [
+    { "productId": "5d0b9e1c-…", "variantId": "c3a1e8f0-…", "quantity": 2 },
+    { "productId": "9a7e4d2b-…", "quantity": 1 }
+  ],
+  "marketId": "7c1d4f0e-…",
+  "termsAccepted": true,
+  "shippingAddressId": "2f6d7c8b-…",
+  "billingAddressId": "2f6d7c8b-…"
+}
+```
+
+| Field | Rules |
+|---|---|
+| `items` | 1 to 10 lines. Send **either** `items` **or** a single `productId`, never both |
+| `items[].productId` | uuid, required |
+| `items[].variantId` | uuid, optional |
+| `items[].quantity` | int 1 to 5, default 1. Each unit is its own numbered piece |
+
+The old body (`productId`, `variantId`, `quantity`) still works and is read as one line.
+Lines that name the same drop and variant are merged.
+
+**One order, one charge.** The whole basket is one order and one Stripe PaymentIntent for the
+**grand total** (`CheckoutView.amount`). Every unit of every line is held together for
+`reservationExpiresAt`, or none is: if any line cannot be fully reserved the whole checkout
+fails with `409 ORDERS_OUT_OF_STOCK` (`details`: `productId`, `variantId`, `requested`,
+`available`) and nothing is held.
+
+The basket must be one brand (organization) and one market:
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `ORDERS_MIXED_ORGANIZATIONS` | The items are sold by different brands. Split the cart into one checkout per brand |
+| 400 | `ORDERS_NO_PRICE` | No market is common to every item (or one has no price). `details.productIds` |
+| 400 | `PAYMENTS_MULTI_ITEM_DISABLED` | More than one line or unit while multi-item checkout is off |
+| 409 | `ORDERS_CHECKOUT_KEY_REUSED` | The same `Idempotency-Key` was used for different items |
+
+**`Idempotency-Key` header (optional).** Send a unique value (a UUID) per checkout attempt. A
+repeat with the same key returns the same order, even after it was paid or cancelled, so a
+double tap or a retry after a lost response can never create a second order.
+
+**`CheckoutView` additions.** `lineCount` (lines in the order) and `holds`, every held unit as
+`{ reservationId, skuId, orderLineId }`. `skuId` and `reservationId` remain the first unit, for
+older app builds. `amount` is the order's grand total.
+
+**Quote.** `POST /checkout/quote` with `items` returns, besides the existing top-level fields
+(which describe the **first line**, one unit), `lines[]` (each: `unitPrice`, `quantity`,
+`lineSubtotal`, `taxType`, `taxRate`, `taxAmount`, `shippingAmount`, `lineTotal`, `availability`,
+`unavailableReason`) and `totals` (`subtotal`, `taxAmount`, `shippingAmount`, `discountAmount`,
+`totalAmount`). Tax is worked out **per line** on the line's whole price, then summed. `totalAmount`
+(top level and in `totals`) is the whole basket, and is what checkout charges. Every line is
+quoted in one market (the first line's, unless `marketId` is sent). `availability` is the worst
+line's: asking for three units when two are free is `SOLD_OUT` for that line.
+
+**Settlement is checked.** The webhook settles the order only if the amount the provider took
+equals the order total. A mismatch parks the payment for review and marks nothing paid. A
+`payment_intent.canceled` event cancels the order and releases every hold.
+
+---
+
 ## Known limitations
 
-- **Checkout de-duplicates by drop, not by request key.** While an unpaid
-  order with a live hold exists for a drop, every `POST /checkout` for that
-  drop returns it, even if the buyer deliberately wanted a second one.
-  Quantity is capped at 1 per order anyway. Rare edge case: if the server
+- **Checkout de-duplicates by basket.** While an unpaid order with live holds
+  exists for the same items and market, every `POST /checkout` for them returns it,
+  even if the buyer deliberately wanted a second one (use a different
+  `Idempotency-Key` and different items). Rare edge case: if the server
   failed between placing the order and creating its payment attempt, the
   retry gets 409 `PAYMENTS_ORDER_NOT_PAYABLE` until the hold expires.
 - **A declined card cancels the order.** Stripe's `payment_failed` webhook
@@ -690,7 +762,8 @@ for the operator side.
   checkout. `payment.failureReason` on a `CANCELLED` order explains why.
 - **Resume does not extend the hold.** `reservationExpiresAt` stays the
   original time.
-- **One item per order** (`quantity` must be 1). No cart.
+- **Several items per order is built but switched off** (`MULTI_ITEM_CHECKOUT_ENABLED`). A multi-item order cannot yet be packed, shipped or claimed unit by unit, and has no per-line tax, shipping or refund; see [../orders/multi-item-orders.md](../orders/multi-item-orders.md).
+- **A basket is one brand and one market.** Items from different brands are refused (`ORDERS_MIXED_ORGANIZATIONS`).
 - **A quote is a snapshot.** It does not hold a piece or lock the price or tax
   rate. The charge is whatever the price is at checkout; re-quote if the sheet
   stays open for long.

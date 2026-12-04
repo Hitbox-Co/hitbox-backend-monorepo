@@ -10,7 +10,10 @@ function build(markPaid: boolean) {
     const publish = jest.fn(async () => undefined);
     const service = new PaymentService({
         payments: { transition: jest.fn(async () => 1) } as never,
-        orders: { markPaid: jest.fn(async () => markPaid) } as never,
+        orders: {
+            markPaid: jest.fn(async () => markPaid),
+            findOrderSummary: jest.fn(async () => ({ amount: '30.00' })),
+        } as never,
         finance: { postSaleRevenue: jest.fn(async () => undefined) } as never,
         eventBus: { publish } as never,
         audit: { record: jest.fn(async () => undefined) } as never,

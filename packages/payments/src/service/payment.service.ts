@@ -9,6 +9,7 @@ import {
     PAYMENTS_ERROR_CODES,
     PAYMENT_EVENTS,
 } from '../constants/payments.constant';
+import { toMinorUnits } from '../domain/minor-units';
 import type { PaymentAccess } from '../domain/payment-access';
 import { PaymentScope, requireManage } from '../domain/payment-access';
 import type { IPaymentsAuditRecorder } from '../domain/interfaces/audit-recorder.port';
@@ -59,6 +60,10 @@ export class PaymentService {
         gatewayRef: string | null;
         gatewayFee?: string | null;
         settledAt: Date;
+        /** What the provider says it took, in minor units. Absent: the amount check is skipped. */
+        amountMinor?: number | null;
+        /** The currency the provider charged in (any case). */
+        currency?: string | null;
         correlationId: string;
     }): Promise<{ settled: boolean }> {
         // The guard is in the WHERE clause, not in an `if` above it: two
@@ -79,6 +84,33 @@ export class PaymentService {
                 'payment already settled — webhook redelivery ignored',
             );
             return { settled: false };
+        }
+
+        // The charge must be for exactly what the order costs. One PaymentIntent pays
+        // the whole order, so a short or over-payment (a tampered client, a stale
+        // intent, an order edited after the intent was made) must never mark every
+        // line paid. It is parked for a person and nothing is committed or posted.
+        const mismatch = await this.amountMismatch(input);
+        if (mismatch) {
+            await this.deps.payments.transition({
+                id: input.transaction.id,
+                from: 'SUCCEEDED',
+                data: { needsReview: true, failureReason: mismatch.slice(0, 500) },
+            });
+            this.deps.logger.error(
+                { transactionId: input.transaction.id, orderId: input.transaction.orderId, mismatch },
+                'payment amount does not match the order — parked for review, order not marked paid',
+            );
+            await this.deps.audit.record({
+                eventType: PAYMENTS_AUDIT_EVENTS.PAYMENT_SETTLE,
+                actor: { type: 'SYSTEM', id: null },
+                result: 'FAILURE',
+                resource: { type: 'PaymentTransaction', id: input.transaction.id },
+                beforeState: { status: input.transaction.status },
+                afterState: { status: 'SUCCEEDED', orderId: input.transaction.orderId, orderMarkedPaid: false, mismatch },
+                correlationId: input.correlationId,
+            });
+            return { settled: true };
         }
 
         const marked = await this.deps.orders.markPaid({
@@ -144,6 +176,31 @@ export class PaymentService {
         }
 
         return { settled: true };
+    }
+
+    /**
+     * Why this charge cannot settle its order, or null when it can: the amount or
+     * currency the provider took differs from the transaction's, or the order's
+     * total no longer equals what this transaction was created for.
+     */
+    private async amountMismatch(input: {
+        transaction: PaymentTransaction;
+        amountMinor?: number | null;
+        currency?: string | null;
+    }): Promise<string | null> {
+        const expected = input.transaction.amount.toFixed(2);
+        const currency = input.transaction.currency;
+        if (input.amountMinor != null && input.amountMinor !== toMinorUnits(expected, currency)) {
+            return `The provider took ${input.amountMinor} (minor units) but the order is ${expected} ${currency}.`;
+        }
+        if (input.currency && input.currency.toUpperCase() !== String(currency).toUpperCase()) {
+            return `The provider charged in ${input.currency.toUpperCase()} but the order is in ${currency}.`;
+        }
+        const order = await this.deps.orders.findOrderSummary(input.transaction.orderId);
+        if (order && order.amount !== expected) {
+            return `The order total (${order.amount}) no longer matches this payment (${expected}).`;
+        }
+        return null;
     }
 
     /** The charge failed: the order is cancelled and the unit released. */

@@ -11,7 +11,7 @@ const card = (id: string, over: Record<string, unknown> = {}) => ({
     variants: [{ id: 'v1', label: 'M', isActive: true }, { id: 'v2', label: 'L', isActive: false }], ...over,
 });
 const row = (productId: string, over: Record<string, unknown> = {}) => ({
-    id: `c-${productId}`, userId: 'u1', productId, variantId: null, publicCode: null,
+    id: `c-${productId}`, userId: 'u1', productId, variantId: null, publicCode: null, quantity: 1,
     createdAt: new Date('2026-11-18T10:00:00Z'), updatedAt: new Date('2026-11-18T10:00:00Z'), ...over,
 });
 
@@ -148,5 +148,54 @@ describe('a drop that is not sold in the selected region', () => {
             code: 'ORDERS_NO_PRICE',
             message: 'This drop is not available in your region.',
         });
+    });
+});
+
+describe('CartService: quantity', () => {
+    it('adds with a quantity (default 1)', async () => {
+        const { service, cart } = build();
+        await service.add('u1', { productId: 'p1', quantity: 3 });
+        expect(cart.create).toHaveBeenCalledWith(expect.objectContaining({ quantity: 3 }));
+        await service.add('u1', { productId: 'p1' });
+        expect(cart.create).toHaveBeenLastCalledWith(expect.objectContaining({ quantity: 1 }));
+    });
+
+    it('adding something already in the cart leaves its quantity alone', async () => {
+        const { service, cart } = build({ existing: row('p1', { quantity: 2 }) });
+        await expect(service.add('u1', { productId: 'p1', quantity: 5 })).resolves.toMatchObject({
+            created: false, item: { quantity: 2 },
+        });
+        expect(cart.create).not.toHaveBeenCalled();
+    });
+
+    it('the summary multiplies each price by its quantity, per currency', async () => {
+        const { service } = build({
+            rows: [row('p1', { quantity: 3 }), row('p2', { quantity: 1 })],
+            cards: [card('p1'), card('p2', { price: { amount: '10.50', currency: 'USD', isFree: false } })],
+        });
+        const view = await service.get('u1');
+        expect(view.summary.subtotals).toEqual([{ currency: 'USD', amount: '340.50' }]); // 3 × 110 + 10.50
+        expect(view.summary.itemCount).toBe(2);
+    });
+
+    it('checkoutItems is the cart as a POST /checkout body, purchasable rows only', async () => {
+        const { service } = build({
+            rows: [row('p1', { quantity: 2, variantId: 'v1' }), row('p2', { quantity: 1 })],
+            cards: [card('p1'), card('p2', { isPurchasable: false, unavailableReason: 'NOT_ON_SALE' })],
+        });
+        const view = await service.get('u1');
+        expect(view.checkoutItems).toEqual([{ productId: 'p1', variantId: 'v1', quantity: 2 }]);
+    });
+
+    it('changes the quantity of the caller own row', async () => {
+        const { service, cart } = build();
+        (cart as unknown as { setQuantity: unknown }).setQuantity = jest.fn(async () => row('p1', { quantity: 4 }));
+        await expect(service.setQuantity('u1', 'c-p1', 4)).resolves.toMatchObject({ quantity: 4, productId: 'p1' });
+    });
+
+    it('a row that is not the caller is a 404', async () => {
+        const { service, cart } = build();
+        (cart as unknown as { setQuantity: unknown }).setQuantity = jest.fn(async () => null);
+        await expect(service.setQuantity('u1', 'c-x', 2)).rejects.toMatchObject({ statusCode: 404, code: 'ORDERS_CART_ITEM_NOT_FOUND' });
     });
 });

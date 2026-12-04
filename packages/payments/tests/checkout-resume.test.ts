@@ -10,9 +10,12 @@ function build(opts: { status?: string; buyerId?: string; hold?: unknown; txStat
     const orders = {
         findOrderSummary: jest.fn(async () => ({
             orderId: 'o1', buyerId: opts.buyerId ?? 'buyer-1', status: opts.status ?? 'PENDING_PAYMENT',
-            organizationId: null, skuId: null, claimId: null, amount: '30.00', currency: 'USD', gateway: 'STRIPE',
+            organizationId: null, skuId: null, claimId: null, amount: '30.00', refundedAmount: '0.00', lineCount: 1,
+            currency: 'USD', gateway: 'STRIPE',
         })),
-        findLiveHold: jest.fn(async () => (opts.hold === undefined ? { reservationId: 'res-1', skuId: 'sku-1', expiresAt } : opts.hold)),
+        findLiveHold: jest.fn(async () => (opts.hold === undefined
+            ? { reservationId: 'res-1', skuId: 'sku-1', expiresAt, units: [{ reservationId: 'res-1', skuId: 'sku-1', orderLineId: 'l1' }] }
+            : opts.hold)),
     };
     const payments = {
         findByOrder: jest.fn(async () => [{ id: 't1', status: opts.txStatus ?? 'INITIATED', gateway: 'STRIPE', gatewayRef: null, idempotencyKey: 'order:o1:attempt:1' }]),
@@ -75,7 +78,12 @@ describe('CheckoutService.checkout — repeated checkout', () => {
     it('hands back the open order instead of placing a new one', async () => {
         const { service, orders } = buildCheckout('o1');
         const view = await service.checkout(dto, 'buyer-1');
-        expect(orders.findOpenCheckout).toHaveBeenCalledWith({ buyerId: 'buyer-1', productId: 'p1', variantId: null });
+        expect(orders.findOpenCheckout).toHaveBeenCalledWith({
+            buyerId: 'buyer-1',
+            lines: [{ productId: 'p1', variantId: null, quantity: 1 }],
+            marketId: null,
+            clientRequestKey: null,
+        });
         expect(orders.placeOrder).not.toHaveBeenCalled();
         expect(view).toMatchObject({ orderId: 'o1', clientToken: 'pi_1_secret' });
     });

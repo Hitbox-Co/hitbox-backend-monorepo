@@ -9,7 +9,8 @@ The **Add to cart** button and the **Cart** screen.
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/cart` | required | The cart: each item with live price and availability, plus a summary |
-| POST | `/cart` | required | Add a drop (and variant). Idempotent. |
+| POST | `/cart` | required | Add a drop (and variant), optionally with a `quantity`. Idempotent. |
+| PATCH | `/cart/:itemId` | required | Change a row's `quantity` (1 to 5) |
 | DELETE | `/cart/:itemId` | required | Remove one item |
 | DELETE | `/cart` | required | Empty the cart |
 
@@ -26,8 +27,11 @@ and availability).
   last unit while it sits in the cart. Stock is only held at checkout, for 15 minutes.
 - **No stored price.** Price and availability are read **live** every time the cart
   is shown, so they are never stale.
-- **Checked out one item at a time.** An order is exactly one serialized unit, so
-  each cart item is paid for with its own `POST /checkout` (see the flow below).
+- **Checked out in one order, or one item at a time.** `GET /cart` returns
+  `checkoutItems`, the purchasable rows as an `items` array for `POST /checkout`. Paying
+  for several at once needs multi-item checkout to be switched on
+  (`MULTI_ITEM_CHECKOUT_ENABLED`, see [../orders/multi-item-orders.md](../orders/multi-item-orders.md));
+  until then check out one single-unit row at a time, as below.
 - **No quantity.** One row = one unit, because checkout's `quantity` is capped at 1.
 
 ---
@@ -180,9 +184,14 @@ they are the same codes checkout uses for the same problems.
 Checkout itself is unchanged and documented in [payments-api.md](payments-api.md).
 The cart only remembers what to check out.
 
-To check out several items, repeat step 3 for each row. Every row is its own order,
-its own payment and its own invoice. Retrying `POST /checkout` for a row that
-already has an unpaid order resumes that order instead of creating a second one.
+**Whole cart in one order** (when multi-item checkout is on): send `POST /checkout` with
+`items` set to the cart's `checkoutItems`. One order, one payment, one invoice; every
+unit is held together or none is. Paying removes only those rows from the cart.
+
+**One at a time** (always works): repeat step 3 for each row with that row's `productId`,
+`variantId` and a quantity of 1. Every row is its own order, payment and invoice.
+Retrying `POST /checkout` for the same items resumes the open order instead of creating a
+second one.
 
 ### When a cart row is removed
 
@@ -192,6 +201,13 @@ already has an unpaid order resumes that order instead of creating a second one.
 | Checkout started but not paid, card declined, or hold expired | **kept**, so the buyer can try again |
 | The drop ends, is switched off, or loses its price | **kept**, shown with `isPurchasable: false` |
 | `DELETE /cart/:itemId` or `DELETE /cart` | deleted |
+
+### Quantity
+
+A row has a `quantity` (default 1, at most 5): how many units the buyer wants, each its own
+numbered piece. `POST /cart` takes `quantity`; adding something already in the cart returns the
+existing row **unchanged** (`created: false`), so use `PATCH /cart/:itemId` with
+`{ "quantity": 3 }` to change it. `summary.subtotals` multiplies each price by its quantity.
 
 ### One row per drop and variant
 
@@ -224,10 +240,11 @@ Different variants of one drop are separate rows.
 
 - **No stock check.** The cart can show an item as purchasable while every unit is
   sold or held. Checkout then returns `ORDERS_OUT_OF_STOCK`.
-- **No single "pay for everything".** One order per item is how orders work today.
-  Paying for the whole cart in one go needs multi-item orders across orders,
-  payments, refunds, invoices and finance.
-- **The subtotal ignores variant prices.** It sums each drop's base price in the
+- **"Pay for everything" is off by default.** It needs `MULTI_ITEM_CHECKOUT_ENABLED`; until
+  then `POST /checkout` with several items is `400 PAYMENTS_MULTI_ITEM_DISABLED`.
+- **A cart to pay in one order must be one brand.** Rows from different brands are refused with
+  `ORDERS_MIXED_ORGANIZATIONS`; check them out brand by brand.
+- **The subtotal ignores variant prices.** It sums each drop's base price × quantity in the
   selected market (`?marketId=`, else the default). Checkout charges the right price.
 - **A drop not sold in the selected market** stays in the cart as
   `NOT_AVAILABLE_IN_REGION` (no price, not purchasable) and is left out of the

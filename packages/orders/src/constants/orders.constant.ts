@@ -79,3 +79,20 @@ export const UNIT_ASSIGNABLE_STATUSES = ['PAID', 'PROCESSING'] as const;
 
 /** A cart is a short list of intentions, not a warehouse — bounded so one read stays one query. */
 export const CART_MAX_ITEMS = 50;
+
+// ── Multi-item orders ───────────────────────────────────────────────────────
+
+/** Most distinct lines one order may hold. */
+export const ORDER_MAX_LINES = 10;
+/** Most units of one line (each unit is its own serialized piece). */
+export const ORDER_LINE_MAX_QUANTITY = 5;
+
+/** Checkout-only error codes for baskets. */
+export const BASKET_ERROR_CODES = {
+    /** A basket mixes drops from different organizations; one charge goes to one gateway account. */
+    MIXED_ORGANIZATIONS: 'ORDERS_MIXED_ORGANIZATIONS',
+    /** The same checkout key was already used for a different basket. */
+    CHECKOUT_KEY_REUSED: 'ORDERS_CHECKOUT_KEY_REUSED',
+    /** More than one line or unit was sent but multi-item checkout is not switched on. */
+    MULTI_ITEM_DISABLED: 'ORDERS_MULTI_ITEM_DISABLED',
+} as const;

@@ -863,6 +863,7 @@ export function bootstrap(): Bootstrapped {
         webhookSigningSecret: env.STRIPE_WEBHOOK_SECRET,
         webhookToleranceSeconds: env.PAYMENT_WEBHOOK_TOLERANCE_SECONDS,
         holdSeconds: env.INVENTORY_HOLD_SECONDS,
+        multiItemEnabled: env.MULTI_ITEM_CHECKOUT_ENABLED,
         returnWindowDays: env.RETURN_WINDOW_DAYS,
         resolveAccess: async (req: Request) =>
             buildPaymentAccess(await accessControlModule.guard.describePrincipal(req)),

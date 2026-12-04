@@ -306,6 +306,7 @@ export function createOrdersModule(deps: OrdersModuleDeps): OrdersModule {
             router.use(requireAuth);
             router.get('/', controller.get);
             router.post('/', controller.add);
+            router.patch('/:itemId', controller.update);
             router.delete('/', controller.clear);
             router.delete('/:itemId', controller.remove);
             return router;

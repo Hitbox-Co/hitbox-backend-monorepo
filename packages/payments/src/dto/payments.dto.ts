@@ -5,6 +5,14 @@ import {
     RETURN_EVIDENCE_MAX_PHOTOS,
 } from '../constants/payments.constant';
 
+/**
+ * Basket limits, mirrored from the orders module (`ORDER_MAX_LINES`,
+ * `ORDER_LINE_MAX_QUANTITY`). Payments does not import orders, so the numbers
+ * live in both and orders' own check is the authority.
+ */
+const ORDER_MAX_LINES = 10;
+const ORDER_LINE_MAX_QUANTITY = 5;
+
 /** Money crosses the wire as a string, in and out. See finance's DTO note. */
 const money = z
     .string()
@@ -19,44 +27,105 @@ const pagination = {
 
 // ── Checkout ────────────────────────────────────────────────────────────────
 
-export const checkoutSchema = z.object({
+/** One line of a basket: a drop, optionally a variant, and how many units. */
+const basketLineSchema = z.object({
     productId: uuid,
     variantId: uuid.optional(),
-    marketId: uuid.optional(),
     /**
-     * Capped at 1, deliberately. Every unit is serialized and an `Order`
-     * carries exactly one `skuId`, so "2 of #14" is not a thing that exists —
-     * a genuine multi-unit basket needs order lines, which this schema does
-     * not have. Refusing it here is honest; silently reserving two units
-     * against one order id would not be.
+     * Units of this line. Each unit is its own serialized piece, so "3" means
+     * three distinct numbered items, reserved together or not at all.
      */
-    quantity: z.coerce.number().int().min(1).max(1).default(1),
-    /**
-     * Required, and required to be `true`. The drop's terms are the evidence
-     * HitBox has in a dispute, and `Order.termsAcceptedAt` is only meaningful
-     * if it cannot be set without the buyer actually saying yes.
-     */
-    termsAccepted: z.literal(true),
-    shippingAddressId: uuid.optional(),
-    billingAddressId: uuid.optional(),
-    /** Chosen provider. Only STRIPE exists today; the column is an enum. */
-    gateway: z.enum(['STRIPE']).default('STRIPE'),
+    quantity: z.coerce.number().int().min(1).max(ORDER_LINE_MAX_QUANTITY).default(1),
 });
+
+/**
+ * What to buy: `items` (one or more lines), or the single-product shape the
+ * app has always sent (`productId`, `variantId`, `quantity`), which is read as
+ * one line. App builds that predate multi-item orders keep working unchanged.
+ */
+const basketFields = {
+    items: z.array(basketLineSchema).min(1).max(ORDER_MAX_LINES).optional(),
+    productId: uuid.optional(),
+    variantId: uuid.optional(),
+    quantity: z.coerce.number().int().min(1).max(ORDER_LINE_MAX_QUANTITY).optional(),
+};
+
+/** Exactly one of `items` or `productId` must say what is being bought. */
+const hasBasket = (v: { items?: unknown; productId?: unknown }) =>
+    (v.items !== undefined) !== (v.productId !== undefined);
+const BASKET_MESSAGE = 'Send either `items` (one or more lines) or a single `productId`, not both.';
+
+/** The lines of a validated checkout/quote body, whichever shape it came in. */
+export function basketLinesOf(dto: {
+    items?: { productId: string; variantId?: string | undefined; quantity: number }[] | undefined;
+    productId?: string | undefined;
+    variantId?: string | undefined;
+    quantity?: number | undefined;
+}): { productId: string; variantId: string | null; quantity: number }[] {
+    if (dto.items) {
+        return dto.items.map((l) => ({ productId: l.productId, variantId: l.variantId ?? null, quantity: l.quantity }));
+    }
+    return [{ productId: dto.productId as string, variantId: dto.variantId ?? null, quantity: dto.quantity ?? 1 }];
+}
+
+export const checkoutSchema = z
+    .object({
+        ...basketFields,
+        marketId: uuid.optional(),
+        /**
+         * Required, and required to be `true`. The drop's terms are the evidence
+         * HitBox has in a dispute, and `Order.termsAcceptedAt` is only meaningful
+         * if it cannot be set without the buyer actually saying yes.
+         */
+        termsAccepted: z.literal(true),
+        shippingAddressId: uuid.optional(),
+        billingAddressId: uuid.optional(),
+        /** Chosen provider. Only STRIPE exists today; the column is an enum. */
+        gateway: z.enum(['STRIPE']).default('STRIPE'),
+    })
+    .refine(hasBasket, { message: BASKET_MESSAGE, path: ['items'] });
 export type CheckoutDto = z.infer<typeof checkoutSchema>;
 
 // ── Checkout quote ──────────────────────────────────────────────────────────
 
 /** The checkout body without the parts that only matter when paying. */
-export const checkoutQuoteSchema = z.object({
-    productId: uuid,
-    variantId: uuid.optional(),
-    marketId: uuid.optional(),
-    shippingAddressId: uuid.optional(),
-    billingAddressId: uuid.optional(),
-});
+export const checkoutQuoteSchema = z
+    .object({
+        ...basketFields,
+        marketId: uuid.optional(),
+        shippingAddressId: uuid.optional(),
+        billingAddressId: uuid.optional(),
+    })
+    .refine(hasBasket, { message: BASKET_MESSAGE, path: ['items'] });
 export type CheckoutQuoteDto = z.infer<typeof checkoutQuoteSchema>;
 
-/** What the app shows before paying. Money and rates are strings. */
+/** One priced line of a quote. */
+export interface CheckoutQuoteLineView {
+    productId: string;
+    variantId: string | null;
+    quantity: number;
+    /** The sticker price of one unit; tax is inside it. */
+    unitPrice: string;
+    /** unitPrice × quantity, tax included. */
+    lineSubtotal: string;
+    taxType: 'GST' | 'SALES_TAX' | 'EXEMPT' | null;
+    taxRate: string;
+    /** The part of this line's price that is tax. */
+    taxAmount: string;
+    shippingAmount: string;
+    /** What this line adds to the charge: lineSubtotal + shippingAmount. */
+    lineTotal: string;
+    availability: 'IN_STOCK' | 'SOLD_OUT' | 'NOT_ON_SALE';
+    unavailableReason: 'NOT_PUBLISHED' | 'NOT_OPEN_YET' | 'CLOSED' | 'SOLD_OUT' | null;
+}
+
+/**
+ * What the app shows before paying. Money and rates are strings.
+ *
+ * The top-level price fields describe the FIRST line, exactly as they did
+ * before multi-item orders, so builds that read them keep working. The whole
+ * basket is `lines` and `totals`.
+ */
 export interface CheckoutQuoteView {
     productId: string;
     variantId: string | null;
@@ -77,6 +146,19 @@ export interface CheckoutQuoteView {
     unavailableReason: 'NOT_PUBLISHED' | 'NOT_OPEN_YET' | 'CLOSED' | 'SOLD_OUT' | null;
     /** True when checkout will refuse without a billing address. */
     billingAddressRequired: boolean;
+    /** Every line, priced. */
+    lines: CheckoutQuoteLineView[];
+    /** The basket as a whole: what the single PaymentIntent will charge. */
+    totals: {
+        /** Sum of the lines' tax-inclusive prices. */
+        subtotal: string;
+        /** Tax contained in the subtotal. */
+        taxAmount: string;
+        shippingAmount: string;
+        discountAmount: string;
+        /** subtotal + shipping − discount. The card is charged this. */
+        totalAmount: string;
+    };
 }
 
 // ── Payment transactions ────────────────────────────────────────────────────
@@ -342,12 +424,19 @@ export type ListWebhookEventsQuery = z.infer<typeof listWebhookEventsQuerySchema
 export interface CheckoutView {
     orderId: string;
     paymentTransactionId: string;
+    /** The first held unit, for builds that predate multi-item orders. */
     skuId: string;
+    /** The first hold, ditto. */
     reservationId: string;
     reservationExpiresAt: string;
+    /** The one amount the single PaymentIntent charges: the order's grand total. */
     amount: string;
     currency: string;
     gateway: string;
+    /** How many lines the order has. */
+    lineCount: number;
+    /** Every unit held for the order, with the line it is for. */
+    holds: { reservationId: string; skuId: string; orderLineId: string | null }[];
     status: string;
     /** Opaque token the client completes the payment with; null with no adapter. */
     clientToken: string | null;

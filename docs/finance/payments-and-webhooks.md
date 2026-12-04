@@ -45,12 +45,12 @@ on a timed release is the entire traffic pattern.
 Units go out lowest serial first, which is what buyers expect of a numbered
 edition.
 
-### Quantity is capped at 1
+### One order, many lines, one charge
 
-Deliberately, and enforced in the DTO. Every unit is serialized and an `Order`
-carries exactly one `skuId`, so "2 of #14" is not a thing that exists. A real
-multi-unit basket needs order lines, which this schema does not have. Refusing
-it is honest; silently reserving two units against one order id would not be.
+An order can hold several lines (`OrderLine`), each with one or more serialized units, and
+is paid with **one** PaymentIntent for the grand total. All the units are held together or
+none is. This is switched off by default (`MULTI_ITEM_CHECKOUT_ENABLED`) until fulfilment
+works unit by unit. See [../orders/multi-item-orders.md](../orders/multi-item-orders.md).
 
 ### Regional pricing
 
@@ -158,8 +158,9 @@ not by hoping the provider tries again.
 
 | Stripe event | Effect |
 | --- | --- |
-| `payment_intent.succeeded`, `charge.succeeded` | `PaymentService.settle` — order PAID, stock committed, revenue booked |
-| `payment_intent.payment_failed`, `charge.failed` | `PaymentService.fail` — order CANCELLED, hold released |
+| `payment_intent.succeeded`, `charge.succeeded` | `PaymentService.settle` — order PAID, every unit committed, revenue booked. First the amount the provider took (minor units) and its currency must equal the order's total; a mismatch parks the payment for review and marks nothing paid |
+| `payment_intent.payment_failed`, `charge.failed` | `PaymentService.fail` — order CANCELLED, every hold released |
+| `payment_intent.canceled` | Same as a failure, with the cancellation reason |
 | `refund.created`, `refund.updated`, `refund.failed` | Updates the refund's `gatewayStatus` (never backwards); a FAILED/CANCELED refund is flagged, audited and published as `payments.refund.failed`; a refund issued in the Stripe dashboard is matched to the order's APPROVED refund and processed. See [stripe-adapter.md §6](stripe-adapter.md#6-refund-webhooks--what-happens-after-process) |
 | `charge.dispute.created` | Opens a `DisputeCase` |
 | `charge.dispute.closed` | Resolves it; a loss books the chargeback and reverses the royalty |

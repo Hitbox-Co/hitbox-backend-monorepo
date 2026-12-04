@@ -22,39 +22,55 @@ export class OrderLedgerAdapter {
 
     async placeOrder(input: {
         buyerId: string;
-        productId: string;
-        variantId?: string | null;
+        lines: { productId: string; variantId?: string | null; quantity: number }[];
         marketId?: string | null;
-        quantity: number;
         holdSeconds: number;
         termsAccepted: boolean;
         shippingAddressId?: string | null;
         billingAddressId?: string | null;
+        clientRequestKey?: string | null;
     }) {
         const placed = await this.orders.placeOrder({
             buyerId: input.buyerId,
-            productId: input.productId,
-            variantId: input.variantId ?? null,
+            lines: input.lines.map((l) => ({
+                productId: l.productId,
+                variantId: l.variantId ?? null,
+                quantity: l.quantity,
+            })),
             marketId: input.marketId ?? null,
-            quantity: input.quantity,
             holdSeconds: input.holdSeconds,
             termsAccepted: input.termsAccepted,
             shippingAddressId: input.shippingAddressId ?? null,
             billingAddressId: input.billingAddressId ?? null,
+            clientRequestKey: input.clientRequestKey ?? null,
             now: new Date(),
         });
 
+        const first = placed.lines[0]!;
         return {
             orderId: placed.orderId,
-            skuId: placed.skuId,
-            reservationId: placed.reservationId,
+            // The first unit and hold, for callers that predate multi-item orders.
+            skuId: first.skuIds[0]!,
+            reservationId: first.reservationIds[0]!,
             organizationId: placed.organizationId,
             marketId: placed.marketId,
-            unitPrice: placed.unitPrice.toFixed(2),
+            unitPrice: first.unitPrice.toFixed(2),
             amount: placed.amount.toFixed(2),
             currency: placed.currency,
-            costOfGoods: placed.costOfGoods?.toFixed(2) ?? null,
+            costOfGoods: first.costOfGoods?.toFixed(2) ?? null,
             expiresAt: placed.expiresAt.toISOString(),
+            lines: placed.lines.map((l) => ({
+                lineId: l.lineId,
+                position: l.position,
+                productId: l.productId,
+                variantId: l.variantId,
+                quantity: l.quantity,
+                unitPrice: l.unitPrice.toFixed(2),
+                subtotal: l.subtotal.toFixed(2),
+                lineTotal: l.lineTotal.toFixed(2),
+                skuIds: l.skuIds,
+                reservationIds: l.reservationIds,
+            })),
         };
     }
 
@@ -63,6 +79,7 @@ export class OrderLedgerAdapter {
         productId: string;
         variantId?: string | null;
         marketId?: string | null;
+        quantity?: number;
         buyerId?: string | null;
         shippingAddressId?: string | null;
         billingAddressId?: string | null;
@@ -71,6 +88,7 @@ export class OrderLedgerAdapter {
             productId: input.productId,
             variantId: input.variantId ?? null,
             marketId: input.marketId ?? null,
+            ...(input.quantity ? { quantity: input.quantity } : {}),
             buyerId: input.buyerId ?? null,
             shippingAddressId: input.shippingAddressId ?? null,
             billingAddressId: input.billingAddressId ?? null,
@@ -84,6 +102,7 @@ export class OrderLedgerAdapter {
             unitPrice: quote.unitPrice.toFixed(2),
             availability: quote.availability,
             unavailableReason: quote.unavailableReason,
+            availableUnits: quote.availableUnits,
         };
     }
 
@@ -116,6 +135,8 @@ export class OrderLedgerAdapter {
             skuId: order.skuId,
             claimId: order.claimId,
             amount: order.amount.toFixed(2),
+            refundedAmount: order.refundedAmount.toFixed(2),
+            lineCount: order._count.lines,
             currency: order.currency,
             gateway: order.gateway,
             // Starts the return window — payments enforces RETURN_WINDOW_DAYS from it.
@@ -127,7 +148,12 @@ export class OrderLedgerAdapter {
         return this.orders.findLiveHold(orderId);
     }
 
-    findOpenCheckout(input: { buyerId: string; productId: string; variantId: string | null }) {
+    findOpenCheckout(input: {
+        buyerId: string;
+        lines: { productId: string; variantId: string | null; quantity: number }[];
+        marketId: string | null;
+        clientRequestKey?: string | null;
+    }) {
         return this.orders.findOpenCheckout(input);
     }
 
@@ -171,6 +197,13 @@ export class OrderRevenueAdapter {
         quantity: number;
         amount: Prisma.Decimal;
         currency: string;
+        /** The order's lines. Empty for an order that predates them: the single-item fields apply. */
+        lines?: {
+            productId: string;
+            variantId: string | null;
+            quantity: number;
+            drop: { dropPrices: { marketId: string; variantId: string | null; costOfGoods: Prisma.Decimal | null }[] };
+        }[];
         drop: {
             collectionId: string | null;
             artistId: string | null;
@@ -190,6 +223,10 @@ export class OrderRevenueAdapter {
 
         const unitCost = priceRow?.costOfGoods ?? null;
 
+        // A multi-line order costs the sum of its lines, each at its own drop's
+        // cost for this market. Without lines the single-item figure below applies.
+        const costFromLines = (order.lines ?? []).length > 1 ? sumLineCosts(order) : null;
+
         return {
             orderId: order.id,
             status: order.status,
@@ -203,11 +240,37 @@ export class OrderRevenueAdapter {
             // Cost is per unit in the catalog; the order's gross covers
             // `quantity` of them, so the two have to be brought to the same
             // basis or the margin is wrong by a factor of the quantity.
-            costOfGoods: unitCost ? unitCost.times(order.quantity).toFixed(2) : null,
+            costOfGoods: costFromLines
+                ? costFromLines.toFixed(2)
+                : unitCost ? unitCost.times(order.quantity).toFixed(2) : null,
             currency: order.currency,
             quantity: order.quantity,
         };
     }
+}
+
+/** Total cost of goods across lines, or null when any line has no cost recorded (then the cost is unknown). */
+function sumLineCosts(
+    order: {
+        marketId: string | null;
+        lines?: {
+            variantId: string | null;
+            quantity: number;
+            drop: { dropPrices: { marketId: string; variantId: string | null; costOfGoods: Prisma.Decimal | null }[] };
+        }[];
+    },
+): Prisma.Decimal | null {
+    let total: Prisma.Decimal | null = null;
+    for (const line of order.lines ?? []) {
+        const row =
+            line.drop.dropPrices.find((p) => p.marketId === order.marketId && p.variantId === line.variantId) ??
+            line.drop.dropPrices.find((p) => p.marketId === order.marketId) ??
+            null;
+        if (!row?.costOfGoods) return null;
+        const cost = row.costOfGoods.times(line.quantity);
+        total = total ? total.plus(cost) : cost;
+    }
+    return total;
 }
 
 /**
@@ -237,6 +300,16 @@ export class OrderInvoicingAdapter {
             quantity: order.quantity,
             unitPrice: order.unitPrice.toFixed(2),
             amount: order.amount.toFixed(2),
+            // Every line of the order. A legacy order with no line rows yields none,
+            // and the invoice falls back to the single-item fields above.
+            lines: order.lines.map((line) => ({
+                productId: line.productId,
+                // An invoice line has room for one unit; several are described by the quantity.
+                skuId: line.units.length === 1 ? (line.units[0]?.skuId ?? null) : null,
+                productName: line.drop.name,
+                quantity: line.quantity,
+                unitPrice: line.unitPrice.toFixed(2),
+            })),
             currency: order.currency,
             status: order.status,
             placedAt: order.placedAt,

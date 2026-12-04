@@ -112,52 +112,77 @@ export class InvoiceService {
             );
         }
 
-        const configuration = resolveTaxConfiguration(
-            (
-                await this.deps.configurations.findCandidates({
-                    productId: order.productId,
-                    countryCode,
-                    stateCode,
-                })
-            ).map((row) => ({
-                id: row.id,
-                productId: row.productId,
-                countryCode: row.countryCode,
-                stateCode: row.stateCode,
-                taxType: row.taxType,
-                taxRate: row.taxRate.toString(),
-                hsnCode: row.hsnCode,
-                sacCode: row.sacCode,
-                effectiveFrom: row.effectiveFrom,
-                effectiveTo: row.effectiveTo,
-            })),
-            { productId: order.productId, countryCode, stateCode, at: invoiceDate },
-        );
+        // One invoice line per order line, each taxed at the rate in force for ITS
+        // product. (Order lines carry no tax snapshot yet, so the rate is resolved
+        // here at issue time, as it always was.)
+        const sourceLines = order.lines && order.lines.length > 0
+            ? order.lines
+            : [{
+                productId: order.productId,
+                skuId: order.skuId,
+                productName: order.productName,
+                quantity: order.quantity,
+                unitPrice: order.unitPrice,
+            }];
 
-        if (!configuration) {
-            throw AppError.badRequest(
-                `No tax rate is configured for ${[stateCode, countryCode].filter(Boolean).join('-')} ` +
-                `on ${invoiceDate.toISOString().slice(0, 10)}. Configure one before invoicing ` +
-                `sales in this jurisdiction — issuing an invoice at an assumed rate is worse ` +
-                `than not issuing one.`,
-                TAX_ERROR_CODES.NO_TAX_CONFIGURATION,
+        const configurations = new Map<string, NonNullable<ReturnType<typeof resolveTaxConfiguration>>>();
+        for (const productId of new Set(sourceLines.map((l) => l.productId))) {
+            const resolved = resolveTaxConfiguration(
+                (
+                    await this.deps.configurations.findCandidates({ productId, countryCode, stateCode })
+                ).map((row) => ({
+                    id: row.id,
+                    productId: row.productId,
+                    countryCode: row.countryCode,
+                    stateCode: row.stateCode,
+                    taxType: row.taxType,
+                    taxRate: row.taxRate.toString(),
+                    hsnCode: row.hsnCode,
+                    sacCode: row.sacCode,
+                    effectiveFrom: row.effectiveFrom,
+                    effectiveTo: row.effectiveTo,
+                })),
+                { productId, countryCode, stateCode, at: invoiceDate },
             );
+            if (!resolved) {
+                throw AppError.badRequest(
+                    `No tax rate is configured for ${[stateCode, countryCode].filter(Boolean).join('-')} ` +
+                    `on ${invoiceDate.toISOString().slice(0, 10)}. Configure one before invoicing ` +
+                    `sales in this jurisdiction — issuing an invoice at an assumed rate is worse ` +
+                    `than not issuing one.`,
+                    TAX_ERROR_CODES.NO_TAX_CONFIGURATION,
+                );
+            }
+            configurations.set(productId, resolved);
         }
+        // The document header (tax type, audit trail) follows the first line.
+        const configuration = configurations.get(sourceLines[0]!.productId)!;
 
         // The order price already contains the tax: the invoice splits it, it does
         // not add to it, so the total is exactly what the buyer was charged.
-        const totals = calculateInclusiveInvoice([
-            {
-                description: order.productName,
-                productId: order.productId,
-                skuId: order.skuId,
-                hsnCode: configuration.hsnCode,
-                sacCode: configuration.sacCode,
-                quantity: order.quantity,
-                unitPrice: order.unitPrice,
-                taxRate: configuration.taxRate,
-            },
-        ]);
+        const totals = calculateInclusiveInvoice(
+            sourceLines.map((line) => {
+                const lineConfiguration = configurations.get(line.productId)!;
+                return {
+                    description: line.productName,
+                    productId: line.productId,
+                    skuId: line.skuId,
+                    hsnCode: lineConfiguration.hsnCode,
+                    sacCode: lineConfiguration.sacCode,
+                    quantity: line.quantity,
+                    unitPrice: line.unitPrice,
+                    taxRate: lineConfiguration.taxRate,
+                };
+            }),
+        );
+        if (totals.totalAmount !== order.amount) {
+            // Not thrown: the statutory invoice must still be issued, and the
+            // difference is for a person to look at, not for a retry to hide.
+            this.deps.logger.error(
+                { orderId: order.orderId, invoiceTotal: totals.totalAmount, orderAmount: order.amount },
+                'invoice total differs from the order amount',
+            );
+        }
 
         const fiscalYear = fiscalYearOf(countryCode, invoiceDate);
         const created = await this.deps.invoices.createWithNumber({

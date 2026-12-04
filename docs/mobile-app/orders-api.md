@@ -490,8 +490,10 @@ running.
 
 ## Known limitations
 
-- **One item per order.** Every piece is numbered and an order carries one unit,
-  so `quantity` is always `1`. There is no cart.
+- **One item per order for now.** Multi-item orders are built in checkout but switched off
+  (`MULTI_ITEM_CHECKOUT_ENABLED`), so `quantity` is `1` until packing and shipping work
+  unit by unit. The order screens do not yet show lines. See
+  [../orders/multi-item-orders.md](../orders/multi-item-orders.md).
 - **No live parcel tracking.** Only the carrier's name, number and link.
 - **The list has no `data` envelope** (`{ page, limit, total, counts, items }`),
   unlike the other list endpoints.
