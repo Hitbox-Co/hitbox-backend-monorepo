@@ -69,7 +69,7 @@ Every change is written to the audit log with the before and after values.
 | GET | `/warehouses` | List. `?organizationId=`, `?includeInactive=true` |
 | POST | `/warehouses` | Create |
 | PATCH | `/warehouses/:id` | Change name, country, default or active |
-| DELETE | `/warehouses/:id` | Archive (soft delete, `204`) |
+| DELETE | `/warehouses/:id` | Archive (soft delete, `204`). Refused with `409 ORDERS_WAREHOUSE_HAS_RATES` while active rates are tied to it: those rates would never apply |
 
 ```jsonc
 // POST /warehouses
@@ -94,6 +94,7 @@ its code, which cannot be reused.
 | POST | `/rates` | Create |
 | PATCH | `/rates/:id` | Change provider, amount, per-unit, priority or active |
 | DELETE | `/rates/:id` | Archive (`204`) |
+| DELETE | `/rates/:id?permanent=true` | Delete **for good** a rate that never priced an order (`204`). A rate that did gets `409 ORDERS_SHIPPING_RATE_IN_USE`: archive it instead. An archived rate can be deleted this way too |
 
 ```jsonc
 // POST /rates

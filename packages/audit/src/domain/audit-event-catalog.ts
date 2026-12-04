@@ -444,6 +444,122 @@ export const AUDIT_EVENT_CATALOG: readonly AuditEventTypeDefinition[] = [
         sourceStories: ['docs/orders/order-history-and-shipments.md'],
     },
 
+    // Tax: recorded by the tax module on every one of these, so each must be registered.
+    {
+        eventType: 'tax.invoice.issue',
+        personaGroup: HITBOX_EMPLOYEE,
+        description: 'An invoice was issued for an order.',
+        defaultSeverity: INFO,
+        sourceStories: ['docs/tax/invoice-generation.md'],
+    },
+    {
+        eventType: 'tax.invoice.void',
+        personaGroup: HITBOX_EMPLOYEE,
+        description: 'An invoice was voided.',
+        defaultSeverity: CRITICAL,
+        sourceStories: ['docs/tax/invoice-generation.md'],
+    },
+    {
+        eventType: 'tax.invoice.download',
+        personaGroup: HITBOX_EMPLOYEE,
+        description: 'An invoice document was downloaded.',
+        defaultSeverity: INFO,
+        sourceStories: ['docs/tax/invoice-generation.md'],
+    },
+    {
+        eventType: 'tax.configuration.change',
+        personaGroup: HITBOX_EMPLOYEE,
+        description: 'A tax configuration (rate, type or rule) was created or changed.',
+        defaultSeverity: CRITICAL,
+        sourceStories: ['docs/tax/api-reference.md'],
+    },
+    {
+        eventType: 'tax.adjustment.approve',
+        personaGroup: HITBOX_EMPLOYEE,
+        description: 'A tax adjustment was approved or rejected.',
+        defaultSeverity: CRITICAL,
+        sourceStories: ['docs/tax/api-reference.md'],
+    },
+    {
+        eventType: 'tax.filing.create',
+        personaGroup: HITBOX_EMPLOYEE,
+        description: 'A tax filing was prepared.',
+        defaultSeverity: WARNING,
+        sourceStories: ['docs/tax/api-reference.md'],
+    },
+    {
+        eventType: 'tax.filing.file',
+        personaGroup: HITBOX_EMPLOYEE,
+        description: 'A tax filing was marked as filed.',
+        defaultSeverity: CRITICAL,
+        sourceStories: ['docs/tax/api-reference.md'],
+    },
+    {
+        eventType: 'tax.artist-document.review',
+        personaGroup: HITBOX_EMPLOYEE,
+        description: 'An artist tax document was reviewed.',
+        defaultSeverity: WARNING,
+        sourceStories: ['docs/tax/api-reference.md'],
+    },
+    {
+        eventType: 'tax.artist-document.download',
+        personaGroup: HITBOX_EMPLOYEE,
+        description: 'An artist tax document file was downloaded.',
+        defaultSeverity: WARNING,
+        sourceStories: ['docs/tax/api-reference.md'],
+    },
+
+    // Shipping setup: what every buyer is charged to ship, and from where.
+    {
+        eventType: 'shipping.warehouse.create',
+        personaGroup: HITBOX_EMPLOYEE,
+        description: 'A warehouse orders ship from was created.',
+        defaultSeverity: WARNING,
+        sourceStories: ['docs/orders/shipping-rates.md'],
+    },
+    {
+        eventType: 'shipping.warehouse.update',
+        personaGroup: HITBOX_EMPLOYEE,
+        description: 'A warehouse was edited (name, country, default or active).',
+        defaultSeverity: WARNING,
+        sourceStories: ['docs/orders/shipping-rates.md'],
+    },
+    {
+        eventType: 'shipping.warehouse.archive',
+        personaGroup: HITBOX_EMPLOYEE,
+        description: 'A warehouse was archived.',
+        defaultSeverity: WARNING,
+        sourceStories: ['docs/orders/shipping-rates.md'],
+    },
+    {
+        eventType: 'shipping.rate.create',
+        personaGroup: HITBOX_EMPLOYEE,
+        description: 'A shipping rate was created.',
+        defaultSeverity: WARNING,
+        sourceStories: ['docs/orders/shipping-rates.md'],
+    },
+    {
+        eventType: 'shipping.rate.update',
+        personaGroup: HITBOX_EMPLOYEE,
+        description: 'A shipping rate was edited (provider, amount, per-unit, priority or active).',
+        defaultSeverity: WARNING,
+        sourceStories: ['docs/orders/shipping-rates.md'],
+    },
+    {
+        eventType: 'shipping.rate.delete',
+        personaGroup: HITBOX_EMPLOYEE,
+        description: 'An unused shipping rate was deleted for good.',
+        defaultSeverity: WARNING,
+        sourceStories: ['docs/orders/shipping-rates.md'],
+    },
+    {
+        eventType: 'shipping.rate.archive',
+        personaGroup: HITBOX_EMPLOYEE,
+        description: 'A shipping rate was archived.',
+        defaultSeverity: WARNING,
+        sourceStories: ['docs/orders/shipping-rates.md'],
+    },
+
     // ── Money ───────────────────────────────────────────────────────────────
     {
         eventType: 'order.refund',

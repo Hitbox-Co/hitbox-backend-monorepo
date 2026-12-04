@@ -3,6 +3,7 @@ import { asyncHandler } from '@hitbox/shared';
 import {
     createShippingRateSchema,
     createWarehouseSchema,
+    deleteRateQuerySchema,
     idParamSchema,
     listShippingRatesQuerySchema,
     listWarehousesQuerySchema,
@@ -62,10 +63,13 @@ export class ShippingConfigController {
         res.json({ data: await this.service.updateRate(id, dto, caller.userId) });
     });
 
+    /** DELETE /shipping/rates/:id archives; with `?permanent=true` it deletes an unused rate for good. */
     archiveRate: RequestHandler = asyncHandler(async (req, res) => {
         const { id } = idParamSchema.parse(req.params);
+        const { permanent } = deleteRateQuerySchema.parse(req.query);
         const caller = await this.resolveCaller(req);
-        await this.service.archiveRate(id, caller.userId);
+        if (permanent) await this.service.deleteRate(id, caller.userId);
+        else await this.service.archiveRate(id, caller.userId);
         res.status(204).end();
     });
 }

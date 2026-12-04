@@ -104,6 +104,10 @@ export const SHIPPING_ERROR_CODES = {
     /** Warehouse codes are unique, archived ones included. */
     WAREHOUSE_CODE_TAKEN: 'ORDERS_WAREHOUSE_CODE_TAKEN',
     RATE_NOT_FOUND: 'ORDERS_SHIPPING_RATE_NOT_FOUND',
+    /** A rate that priced an order line cannot be deleted for good: archive it instead. */
+    RATE_IN_USE: 'ORDERS_SHIPPING_RATE_IN_USE',
+    /** A warehouse that active rates are tied to cannot be archived: those rates would never apply. */
+    WAREHOUSE_HAS_RATES: 'ORDERS_WAREHOUSE_HAS_RATES',
     /** A market, drop, warehouse or organization named in the body does not exist. */
     REFERENCE_NOT_FOUND: 'ORDERS_SHIPPING_REFERENCE_NOT_FOUND',
 } as const;

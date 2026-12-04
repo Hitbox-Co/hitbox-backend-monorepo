@@ -109,6 +109,33 @@ export class ShippingConfigRepository {
         return this.prisma.shippingRate.findFirst({ where: { id, archivedAt: null } });
     }
 
+    /** A rate whether or not it was archived: only a permanent delete needs to see archived ones. */
+    findRateIncludingArchived(id: string): Promise<ShippingRate | null> {
+        return this.prisma.shippingRate.findUnique({ where: { id } });
+    }
+
+    /**
+     * Deletes a rate for good, only if no order line was ever priced from it, in one
+     * statement so a checkout cannot slip in between the check and the delete.
+     * An order line keeps a copy of its rate (not a foreign key), found by the
+     * `shipping.rateId` in its snapshot. Returns whether a row was deleted.
+     */
+    async deleteRateIfUnused(id: string): Promise<boolean> {
+        const deleted = await this.prisma.$executeRaw`
+            DELETE FROM "ShippingRate" r
+            WHERE r."id" = ${id}::uuid
+              AND NOT EXISTS (
+                SELECT 1 FROM "OrderLine" ol
+                WHERE ol."snapshot" -> 'shipping' ->> 'rateId' = r."id"::text
+              )`;
+        return deleted > 0;
+    }
+
+    /** Active rates tied to a warehouse: archiving it would leave them applying to nothing. */
+    countActiveRatesForWarehouse(warehouseId: string): Promise<number> {
+        return this.prisma.shippingRate.count({ where: { warehouseId, archivedAt: null, isActive: true } });
+    }
+
     createRate(input: {
         marketId: string;
         warehouseId: string | null;

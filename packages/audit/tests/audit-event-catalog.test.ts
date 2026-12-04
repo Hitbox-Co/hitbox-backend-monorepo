@@ -103,4 +103,15 @@ describe('audit event catalog', () => {
         expect(isKnownAuditEventType('totally.made.up')).toBe(false);
         expect(findAuditEventType('totally.made.up')).toBeUndefined();
     });
+
+    it('registers every shipping-setup event the orders module records', () => {
+        // The recorder refuses an unregistered event AFTER the change is saved, so a
+        // missing row shows up as a 500 on a request that actually worked.
+        for (const key of [
+            'shipping.warehouse.create', 'shipping.warehouse.update', 'shipping.warehouse.archive',
+            'shipping.rate.create', 'shipping.rate.update', 'shipping.rate.archive', 'shipping.rate.delete',
+        ]) {
+            expect(isKnownAuditEventType(key)).toBe(true);
+        }
+    });
 });

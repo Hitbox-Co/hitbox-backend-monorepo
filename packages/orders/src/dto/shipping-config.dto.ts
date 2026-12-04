@@ -9,6 +9,14 @@ const money = z
 
 export const idParamSchema = z.object({ id: uuid });
 
+/** DELETE /shipping/rates/:id: `?permanent=true` removes an unused rate for good. */
+export const deleteRateQuerySchema = z.object({
+    permanent: z
+        .union([z.literal('true'), z.literal('false')])
+        .transform((v) => v === 'true')
+        .default('false'),
+});
+
 // ── Warehouses ──────────────────────────────────────────────────────────────
 
 export const createWarehouseSchema = z
@@ -34,7 +42,11 @@ export const updateWarehouseSchema = z
     })
     .partial()
     .strict()
-    .refine((v) => Object.keys(v).length > 0, { message: 'Send at least one field to change.' });
+    .refine((v) => Object.keys(v).length > 0, { message: 'Send at least one field to change.' })
+    .refine((v) => !(v.isDefault === true && v.isActive === false), {
+        message: 'A warehouse cannot be both the default and inactive.',
+        path: ['isDefault'],
+    });
 export type UpdateWarehouseDto = z.infer<typeof updateWarehouseSchema>;
 
 export const listWarehousesQuerySchema = z.object({

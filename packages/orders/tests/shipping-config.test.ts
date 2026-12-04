@@ -26,18 +26,32 @@ const rateRow = (over: Record<string, unknown> = {}) => ({
     archivedAt: null, createdAt: NOW, updatedAt: NOW, ...over,
 });
 
-function build(opts: { existingWarehouse?: unknown; existingRate?: unknown; codeTaken?: boolean; marketOk?: boolean; dropOk?: boolean; orgOk?: boolean } = {}) {
+function build(opts: {
+    existingWarehouse?: unknown; existingRate?: unknown; codeTaken?: boolean; marketOk?: boolean; dropOk?: boolean; orgOk?: boolean;
+    tiedRates?: number; deleted?: boolean; goneAfter?: boolean; createFails?: unknown; updateFails?: unknown;
+} = {}) {
     const config = {
         listWarehouses: jest.fn(async () => [warehouseRow()]),
         findWarehouse: jest.fn(async () => (opts.existingWarehouse === undefined ? warehouseRow() : opts.existingWarehouse)),
-        createWarehouse: jest.fn(async (i: Record<string, unknown>) => warehouseRow(i)),
-        updateWarehouse: jest.fn(async (_id: string, _org: string | null, data: Record<string, unknown>) => warehouseRow(data)),
+        createWarehouse: jest.fn(async (i: Record<string, unknown>) => {
+            if (opts.createFails) throw opts.createFails;
+            return warehouseRow(i);
+        }),
+        updateWarehouse: jest.fn(async (_id: string, _org: string | null, data: Record<string, unknown>) => {
+            if (opts.updateFails) throw opts.updateFails;
+            return warehouseRow(data);
+        }),
+        countActiveRatesForWarehouse: jest.fn(async () => opts.tiedRates ?? 0),
+        findRateIncludingArchived: jest.fn(async () => (opts.existingRate === undefined ? rateRow() : opts.existingRate)),
+        deleteRateIfUnused: jest.fn(async () => opts.deleted ?? true),
         archiveWarehouse: jest.fn(async () => undefined),
         listRates: jest.fn(async () => [rateRow()]),
         findRate: jest.fn(async () => (opts.existingRate === undefined ? rateRow() : opts.existingRate)),
         createRate: jest.fn(async (i: Record<string, unknown>) => rateRow({ ...i, amount: new Prisma.Decimal(i.amount as string) })),
-        updateRate: jest.fn(async (_id: string, d: Record<string, unknown>) =>
-            rateRow({ ...d, ...(d.amount !== undefined ? { amount: new Prisma.Decimal(d.amount as string) } : {}) })),
+        updateRate: jest.fn(async (_id: string, d: Record<string, unknown>) => {
+            if (opts.updateFails) throw opts.updateFails;
+            return rateRow({ ...d, ...(d.amount !== undefined ? { amount: new Prisma.Decimal(d.amount as string) } : {}) });
+        }),
         archiveRate: jest.fn(async () => undefined),
         marketExists: jest.fn(async () => opts.marketOk ?? true),
         dropExists: jest.fn(async () => opts.dropOk ?? true),
@@ -215,5 +229,123 @@ describe('ShippingConfigService: rates', () => {
         await service.archiveRate('r1', 'staff-1');
         expect(config.archiveRate).toHaveBeenCalledWith('r1');
         expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ eventType: SHIPPING_AUDIT_EVENTS.RATE_ARCHIVE }));
+    });
+});
+
+describe('ShippingConfigService: review fixes', () => {
+    it('two creates with the same code: the database clash is a 409, not a 500', async () => {
+        const { service, audit } = build({ createFails: { code: 'P2002' } });
+        await expect(service.createWarehouse({ name: 'x', code: 'blr', countryCode: 'IN', isDefault: false } as never, 's'))
+            .rejects.toMatchObject({ statusCode: 409, code: 'ORDERS_WAREHOUSE_CODE_TAKEN' });
+        expect(audit.record).not.toHaveBeenCalled();
+    });
+
+    it('a row archived between the lookup and the write is a 404, not a 500', async () => {
+        const w = build({ updateFails: { code: 'P2025' } });
+        await expect(w.service.updateWarehouse(WH, { name: 'y' } as never, 's')).rejects.toMatchObject({ statusCode: 404, code: 'ORDERS_WAREHOUSE_NOT_FOUND' });
+        const r = build({ updateFails: { code: 'P2025' } });
+        await expect(r.service.updateRate('r1', { amount: '1' } as never, 's')).rejects.toMatchObject({ statusCode: 404, code: 'ORDERS_SHIPPING_RATE_NOT_FOUND' });
+    });
+
+    it('any other database error is not disguised', async () => {
+        const { service } = build({ createFails: new Error('connection lost') });
+        await expect(service.createWarehouse({ name: 'x', code: 'blr', countryCode: 'IN', isDefault: false } as never, 's'))
+            .rejects.toThrow('connection lost');
+    });
+
+    it('deactivating a warehouse also stops it being the default', async () => {
+        const { service, config } = build();
+        await service.updateWarehouse(WH, { isActive: false } as never, 's');
+        expect(config.updateWarehouse).toHaveBeenCalledWith(WH, null, { isActive: false, isDefault: false });
+    });
+
+    it('a warehouse cannot be set default and inactive in one request', () => {
+        expect(updateWarehouseSchema.safeParse({ isDefault: true, isActive: false }).success).toBe(false);
+        expect(updateWarehouseSchema.safeParse({ isDefault: true, isActive: true }).success).toBe(true);
+    });
+
+    it('refuses to archive a warehouse that active rates are tied to', async () => {
+        const { service, config, audit } = build({ tiedRates: 2 });
+        await expect(service.archiveWarehouse(WH, 's')).rejects.toMatchObject({
+            statusCode: 409, code: 'ORDERS_WAREHOUSE_HAS_RATES', details: { activeRates: 2 },
+        });
+        expect(config.archiveWarehouse).not.toHaveBeenCalled();
+        expect(audit.record).not.toHaveBeenCalled();
+    });
+});
+
+describe('ShippingConfigService: permanent delete of a rate', () => {
+    it('deletes an unused rate for good and audits it', async () => {
+        const { service, config, audit } = build();
+        await service.deleteRate('r1', 'staff-1');
+        expect(config.deleteRateIfUnused).toHaveBeenCalledWith('r1');
+        expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({
+            eventType: SHIPPING_AUDIT_EVENTS.RATE_DELETE,
+            actor: { type: 'HITBOX_EMPLOYEE', id: 'staff-1' },
+            beforeState: expect.objectContaining({ amount: '50.00' }),
+            afterState: { deleted: true },
+        }));
+    });
+
+    it('a rate that priced an order is refused with 409 and stays', async () => {
+        const { service, audit } = build({ deleted: false });
+        await expect(service.deleteRate('r1', 's')).rejects.toMatchObject({ statusCode: 409, code: 'ORDERS_SHIPPING_RATE_IN_USE' });
+        expect(audit.record).not.toHaveBeenCalled();
+    });
+
+    it('an unknown rate is a 404, and an archived one can still be deleted', async () => {
+        const missing = build({ existingRate: null });
+        await expect(missing.service.deleteRate('r1', 's')).rejects.toMatchObject({ statusCode: 404, code: 'ORDERS_SHIPPING_RATE_NOT_FOUND' });
+        expect(missing.config.deleteRateIfUnused).not.toHaveBeenCalled();
+
+        const archived = build({ existingRate: rateRow({ archivedAt: NOW, isActive: false }) });
+        await archived.service.deleteRate('r1', 's');
+        expect(archived.config.deleteRateIfUnused).toHaveBeenCalled();
+    });
+});
+
+describe('DELETE /shipping/rates/:id', () => {
+    const run = async (query: Record<string, string>) => {
+        const { ShippingConfigController } = await import('../src/controller/shipping-config.controller');
+        const service = { archiveRate: jest.fn(async () => undefined), deleteRate: jest.fn(async () => undefined) };
+        const controller = new ShippingConfigController(service as never, (async () => ({ userId: 'staff-1' })) as never);
+        const res = { status: jest.fn().mockReturnThis(), end: jest.fn(), json: jest.fn() };
+        await new Promise<void>((resolve, reject) => {
+            (controller.archiveRate as unknown as (...a: unknown[]) => void)(
+                { params: { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' }, query },
+                { ...res, end: () => { res.end(); resolve(); } },
+                (e: unknown) => reject(e),
+            );
+        });
+        return { service, res };
+    };
+
+    it('archives by default', async () => {
+        const { service, res } = await run({});
+        expect(service.archiveRate).toHaveBeenCalledWith('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'staff-1');
+        expect(service.deleteRate).not.toHaveBeenCalled();
+        expect(res.status).toHaveBeenCalledWith(204);
+    });
+
+    it('?permanent=true deletes for good', async () => {
+        const { service } = await run({ permanent: 'true' });
+        expect(service.deleteRate).toHaveBeenCalledWith('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'staff-1');
+        expect(service.archiveRate).not.toHaveBeenCalled();
+    });
+});
+
+describe('ShippingConfigRepository.deleteRateIfUnused', () => {
+    it('is one statement that only deletes a rate no order line snapshot names', async () => {
+        const { ShippingConfigRepository } = await import('../src/repository/shipping-config.repository');
+        const exec = jest.fn(async (..._args: unknown[]) => 1);
+        const repo = new ShippingConfigRepository({ $executeRaw: exec } as never);
+        expect(await repo.deleteRateIfUnused('r1')).toBe(true);
+        const sql = (exec.mock.calls[0]![0] as string[]).join('?');
+        expect(sql).toContain('DELETE FROM "ShippingRate"');
+        expect(sql).toContain('NOT EXISTS');
+        expect(sql).toContain("'shipping' ->> 'rateId'");
+
+        const used = new ShippingConfigRepository({ $executeRaw: async () => 0 } as never);
+        expect(await used.deleteRateIfUnused('r1')).toBe(false);
     });
 });
