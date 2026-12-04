@@ -186,6 +186,7 @@ export class RefundService {
     ): Promise<RefundView> {
         const order = await this.requireRaisable(dto.orderId, requestedById, access, {
             physicalReturn: dto.physicalReturnRequired,
+            orderLineId: dto.orderLineId ?? null,
         });
 
         const isBuyerReturn = dto.physicalReturnRequired && order.buyerId === requestedById;
@@ -206,16 +207,44 @@ export class RefundService {
             }
         }
 
-        const orderAmount = new Prisma.Decimal(order.amount);
-        const requested = dto.amount ? new Prisma.Decimal(dto.amount) : orderAmount;
-        const alreadyRefunded = await this.deps.refunds.refundedTotal(dto.orderId);
-        if (requested.plus(alreadyRefunded).greaterThan(orderAmount)) {
+        // A refund is against ONE line, so it is checked against that line's balance
+        // and the order's. An order with a single line needs no line named.
+        const line = this.resolveLine(order, dto.orderLineId);
+        if (dto.quantity !== undefined && line && dto.quantity > line.quantity) {
             throw AppError.badRequest(
-                'This would refund more than the order was charged.',
+                `This item has ${line.quantity} unit${line.quantity === 1 ? '' : 's'}; you cannot return ${dto.quantity}.`,
+                PAYMENTS_ERROR_CODES.REFUND_QUANTITY_INVALID,
+                { orderLineId: line.id, units: line.quantity, requested: dto.quantity },
+            );
+        }
+
+        const orderRefundable = Prisma.Decimal.max(
+            new Prisma.Decimal(0),
+            new Prisma.Decimal(order.amount).minus(order.refundedAmount ?? '0'),
+        );
+        const lineRefundable = line
+            ? Prisma.Decimal.max(new Prisma.Decimal(0), new Prisma.Decimal(line.lineTotal).minus(line.refundedAmount))
+            : null;
+        const refundable = lineRefundable ? Prisma.Decimal.min(lineRefundable, orderRefundable) : orderRefundable;
+        const requested = dto.amount ? new Prisma.Decimal(dto.amount) : refundable;
+        if (refundable.lessThanOrEqualTo(0) || requested.lessThanOrEqualTo(0)) {
+            throw AppError.badRequest(
+                refundable.lessThanOrEqualTo(0)
+                    ? 'Nothing is left to refund on this item.'
+                    : 'The refund amount must be more than zero.',
+                PAYMENTS_ERROR_CODES.REFUND_AMOUNT_INVALID,
+                { orderLineId: line?.id ?? null, refundable: refundable.toFixed(2) },
+            );
+        }
+        if (requested.greaterThan(refundable)) {
+            throw AppError.badRequest(
+                'This would refund more than was charged for it.',
                 PAYMENTS_ERROR_CODES.AMOUNT_EXCEEDS_CAPTURE,
                 {
-                    orderAmount: orderAmount.toFixed(2),
-                    alreadyRefunded: alreadyRefunded.toFixed(2),
+                    orderLineId: line?.id ?? null,
+                    charged: (line ? new Prisma.Decimal(line.lineTotal) : new Prisma.Decimal(order.amount)).toFixed(2),
+                    alreadyRefunded: (line ? new Prisma.Decimal(line.refundedAmount) : new Prisma.Decimal(order.refundedAmount ?? '0')).toFixed(2),
+                    refundable: refundable.toFixed(2),
                     requested: requested.toFixed(2),
                 },
             );
@@ -230,6 +259,8 @@ export class RefundService {
                 {
                     id: randomUUID(),
                     orderId: dto.orderId,
+                    orderLineId: line?.id ?? null,
+                    quantity: dto.quantity ?? null,
                     requestedById,
                     reason: dto.reason,
                     reasonCode: dto.reasonCode,
@@ -260,6 +291,7 @@ export class RefundService {
         await this.deps.eventBus.publish(PAYMENT_EVENTS.REFUND_REQUESTED, {
             refundRequestId: refund.id,
             orderId: dto.orderId,
+            orderLineId: line?.id ?? null,
             amount: requested.toFixed(2),
             currency: order.currency,
             reasonCode: dto.reasonCode,
@@ -279,6 +311,29 @@ export class RefundService {
     }
 
     /**
+     * The line a refund is against: the one named, else the order's only line.
+     * An order with several lines must say which. An order with no line rows at all
+     * (it predates them) has none, and is refunded as a whole.
+     */
+    private resolveLine(order: OrderSummary, orderLineId?: string | null): OrderSummary['lines'][number] | null {
+        const lines = order.lines ?? [];
+        if (orderLineId) {
+            const found = lines.find((l) => l.id === orderLineId);
+            if (!found) {
+                throw AppError.notFound('That item is not on this order.', PAYMENTS_ERROR_CODES.ORDER_LINE_NOT_FOUND);
+            }
+            return found;
+        }
+        if (lines.length === 1) return lines[0]!;
+        if (lines.length === 0) return null;
+        throw AppError.badRequest(
+            'This order has several items. Say which one to refund (orderLineId).',
+            PAYMENTS_ERROR_CODES.ORDER_LINE_REQUIRED,
+            { lines: lines.map((l) => ({ id: l.id, position: l.position, lineTotal: l.lineTotal })) },
+        );
+    }
+
+    /**
      * The order behind a new refund, once it is established that this caller
      * may raise one on it and that it is in a state to be refunded. Shared by
      * the request and by the photo upload that precedes it.
@@ -287,7 +342,7 @@ export class RefundService {
         orderId: string,
         callerId: string,
         access: PaymentAccess,
-        options: { physicalReturn: boolean },
+        options: { physicalReturn: boolean; orderLineId?: string | null },
     ): Promise<OrderSummary> {
         const order = await this.deps.orders.findOrderSummary(orderId);
         if (!order) {
@@ -309,10 +364,17 @@ export class RefundService {
             );
         }
 
-        const open = await this.deps.refunds.findOpenForOrder(orderId);
+        // One refund at a time PER LINE: the lines of an order are refunded independently.
+        // With several lines and none named (the photo upload does not say), there is
+        // nothing to compare against yet; the request itself checks the line it names.
+        const lines = order.lines ?? [];
+        const targetLineId = options.orderLineId ?? (lines.length === 1 ? lines[0]!.id : null);
+        const open = lines.length > 1 && !targetLineId
+            ? null
+            : await this.deps.refunds.findOpenForLine(orderId, targetLineId);
         if (open) {
             throw AppError.conflict(
-                'A refund is already in progress for this order.',
+                'A refund is already in progress for this item.',
                 PAYMENTS_ERROR_CODES.INVALID_TRANSITION,
                 { refundRequestId: open.id, status: open.status },
             );
@@ -632,6 +694,12 @@ export class RefundService {
      * the moment in between. If that quarantine fails, the unit is not
      * released at all — an operator decides.
      *
+     * A refund is against one order line. Before step 1 its amount is claimed
+     * from the line's and the order's refundable balance in one atomic step
+     * (given back if the money does not move), the order becomes REFUNDED only
+     * when everything charged has been refunded, and only the units this refund
+     * takes back are revoked and released.
+     *
      * Steps 3 and 6 failing are logged loudly and left for an operator: the
      * money has already moved, and silently retrying a claim revocation
      * against a unit somebody has since transferred would do more damage than
@@ -659,56 +727,99 @@ export class RefundService {
             throw AppError.notFound('Order not found.', PAYMENTS_ERROR_CODES.NOT_FOUND);
         }
 
+        // 0. Claim the balance. Before any money moves, take this refund's amount out of
+        //    the line's and the order's refundable balance in one atomic step, so two
+        //    refunds racing for the last of it cannot both be paid. If the money then
+        //    fails to move, the claim is given back. (An order with no line rows predates
+        //    this and is refunded as a whole, without balances.)
+        const hasLines = (order.lines ?? []).length > 0;
+        let reserved: Extract<Awaited<ReturnType<IOrderLedger['reserveRefund']>>, { ok: true }> | null = null;
+        if (hasLines) {
+            const claim = await this.deps.orders.reserveRefund({
+                orderId: refund.orderId,
+                orderLineId: refund.orderLineId,
+                amount: refund.amount.toFixed(2),
+            });
+            if (!claim.ok) {
+                throw AppError.badRequest(
+                    claim.reason === 'LINE_NOT_FOUND'
+                        ? 'This refund names an item that is not on the order.'
+                        : 'This would refund more than was charged. Something else has been refunded since this was requested.',
+                    claim.reason === 'LINE_NOT_FOUND'
+                        ? PAYMENTS_ERROR_CODES.ORDER_LINE_NOT_FOUND
+                        : PAYMENTS_ERROR_CODES.AMOUNT_EXCEEDS_CAPTURE,
+                    { reason: claim.reason, orderLineId: refund.orderLineId },
+                );
+            }
+            reserved = claim;
+        }
+        const giveBack = async () => {
+            if (!reserved) return;
+            await this.deps.orders.releaseRefund({
+                orderId: refund.orderId,
+                orderLineId: reserved.orderLineId,
+                amount: refund.amount.toFixed(2),
+            });
+        };
+
         // 1. Move the money.
         let gatewayRefundId = dto.gatewayRefundId ?? null;
         let issued: CreateRefundResult | null = null;
-        if (!gatewayRefundId) {
-            const settled = await this.deps.payments.findSettledForOrder(refund.orderId);
-            if (!this.deps.gateway) {
-                throw AppError.badRequest(
-                    'No payment provider is wired on this deployment. Issue the refund in the provider’s dashboard and supply its reference as gatewayRefundId.',
-                    PAYMENTS_ERROR_CODES.GATEWAY_UNAVAILABLE,
+        try {
+            if (!gatewayRefundId) {
+                const settled = await this.deps.payments.findSettledForOrder(refund.orderId);
+                if (!this.deps.gateway) {
+                    throw AppError.badRequest(
+                        'No payment provider is wired on this deployment. Issue the refund in the provider’s dashboard and supply its reference as gatewayRefundId.',
+                        PAYMENTS_ERROR_CODES.GATEWAY_UNAVAILABLE,
+                    );
+                }
+                if (!settled?.gatewayRef) {
+                    throw AppError.badRequest(
+                        'This order has no settled charge to refund.',
+                        PAYMENTS_ERROR_CODES.NOT_REFUNDABLE,
+                    );
+                }
+                const config = await this.deps.gatewayConfigs.resolve({
+                    gateway: settled.gateway,
+                    organizationId: order.organizationId,
+                });
+                if (!config) {
+                    throw AppError.badRequest(
+                        'No active payment configuration exists for this order.',
+                        PAYMENTS_ERROR_CODES.NO_GATEWAY,
+                    );
+                }
+                // A provider failure throws before anything here is written, so
+                // the refund stays APPROVED and the button can simply be pressed
+                // again.
+                const result = await this.deps.gateway
+                    .createRefund({
+                        paymentGatewayRef: settled.gatewayRef,
+                        amount: refund.amount.toFixed(2),
+                        currency: refund.currency,
+                        // Keyed on the refund request, so a retried execute cannot
+                        // send the money twice.
+                        idempotencyKey: `refund:${refund.id}`,
+                        credentialsRef: config.credentialsRef,
+                        reason: refund.reason,
+                        reasonCode: refund.reasonCode,
+                        metadata: { refundRequestId: refund.id, orderId: refund.orderId },
+                    })
+                    .catch((error: unknown) => gatewayFailure(error, 'issue this refund'));
+                gatewayRefundId = result.gatewayRefundId;
+                issued = result;
+                this.deps.logger.info(
+                    { refundRequestId: id, gatewayRefundId, settled: result.settled },
+                    'refund issued through the payment provider',
                 );
             }
-            if (!settled?.gatewayRef) {
-                throw AppError.badRequest(
-                    'This order has no settled charge to refund.',
-                    PAYMENTS_ERROR_CODES.NOT_REFUNDABLE,
-                );
-            }
-            const config = await this.deps.gatewayConfigs.resolve({
-                gateway: settled.gateway,
-                organizationId: order.organizationId,
-            });
-            if (!config) {
-                throw AppError.badRequest(
-                    'No active payment configuration exists for this order.',
-                    PAYMENTS_ERROR_CODES.NO_GATEWAY,
-                );
-            }
-            // A provider failure throws before anything here is written, so
-            // the refund stays APPROVED and the button can simply be pressed
-            // again.
-            const result = await this.deps.gateway
-                .createRefund({
-                    paymentGatewayRef: settled.gatewayRef,
-                    amount: refund.amount.toFixed(2),
-                    currency: refund.currency,
-                    // Keyed on the refund request, so a retried execute cannot
-                    // send the money twice.
-                    idempotencyKey: `refund:${refund.id}`,
-                    credentialsRef: config.credentialsRef,
-                    reason: refund.reason,
-                    reasonCode: refund.reasonCode,
-                    metadata: { refundRequestId: refund.id, orderId: refund.orderId },
-                })
-                .catch((error: unknown) => gatewayFailure(error, 'issue this refund'));
-            gatewayRefundId = result.gatewayRefundId;
-            issued = result;
-            this.deps.logger.info(
-                { refundRequestId: id, gatewayRefundId, settled: result.settled },
-                'refund issued through the payment provider',
-            );
+        } catch (error) {
+            // The money did not move (the provider refused, or there is no charge to
+            // refund): the claimed balance goes back, and the refund stays APPROVED so
+            // the button can simply be pressed again.
+            await giveBack();
+            throw error;
         }
 
         // 2. Lock the request. Guarded: two operators pressing execute produce
@@ -728,6 +839,9 @@ export class RefundService {
             },
         });
         if (changed === 0) {
+            // Someone else executed it first (and claimed the balance themselves): give
+            // back the claim this second attempt made, or the refund would count twice.
+            await giveBack();
             throw AppError.conflict(
                 'This refund was already executed.',
                 PAYMENTS_ERROR_CODES.INVALID_TRANSITION,
@@ -746,19 +860,36 @@ export class RefundService {
             });
         }
 
-        // 3. Ownership and the tag — before the unit is released (4).
+        // 3. Ownership and the tag — before the units are released (4).
+        //    Which units this refund takes back: the number it names (`quantity`); else
+        //    every remaining unit of the line when the line is refunded in full or a
+        //    return was confirmed; else none, because a goodwill refund of part of the
+        //    price leaves the buyer with the item and its claim.
         let claimRevokedAt: Date | null = null;
         let tagSettled = true;
-        if (order.skuId) {
+        let units: { skuId: string; claimId: string | null }[];
+        if (reserved) {
+            const found = await this.deps.orders.findLineUnits({
+                orderId: refund.orderId,
+                orderLineId: reserved.orderLineId,
+            });
+            const remaining = (found?.units ?? []).filter((unit) => !unit.released);
+            const takesAll = reserved.lineFullyRefunded || refund.physicalReturnConfirmedAt !== null;
+            const count = refund.quantity ?? (takesAll ? remaining.length : 0);
+            units = remaining.slice(0, count);
+        } else {
+            units = order.skuId ? [{ skuId: order.skuId, claimId: order.claimId }] : [];
+        }
+        for (const unit of units) {
             try {
                 const revocation = await this.deps.claims.revokeClaim({
-                    skuId: order.skuId,
-                    claimId: order.claimId,
+                    skuId: unit.skuId,
+                    claimId: unit.claimId,
                     reason: `Refund ${refund.id}: ${refund.reason}`,
                     actorId: access.userId,
                     resaleBlockedUntil: blockedUntil,
                 });
-                if (revocation.revoked) {
+                if (revocation.revoked && !claimRevokedAt) {
                     claimRevokedAt = processedAt;
                     await this.deps.refunds.transition({
                         id,
@@ -769,7 +900,7 @@ export class RefundService {
             } catch (error) {
                 tagSettled = false;
                 this.deps.logger.error(
-                    { err: error, refundRequestId: id, skuId: order.skuId },
+                    { err: error, refundRequestId: id, skuId: unit.skuId },
                     'refund executed but the claim could not be revoked — manual intervention required',
                 );
             }
@@ -785,6 +916,11 @@ export class RefundService {
             refundRequestId: refund.id,
             actorId: access.userId,
             unitReturned,
+            // Only this line, and only the units that come back. The order itself becomes
+            // REFUNDED once everything it was charged has been refunded, not before.
+            ...(reserved
+                ? { orderLineId: reserved.orderLineId, releaseSkuIds: units.map((unit) => unit.skuId) }
+                : {}),
         });
 
         // 5. The platform's books.
@@ -796,20 +932,30 @@ export class RefundService {
             description: `Refund: ${refund.reason}`,
         });
 
-        // 6. The artist's royalty.
-        try {
-            await this.deps.royalties.reverseForOrder({
-                orderId: refund.orderId,
-                reason: `Refund ${refund.id}: ${refund.reason}`,
-                reasonCode: 'REFUND_REVERSAL',
-                actorId: access.userId,
-                refundRequestId: refund.id,
-                correlationId,
-            });
-        } catch (error) {
-            this.deps.logger.error(
-                { err: error, refundRequestId: id, orderId: refund.orderId },
-                'refund executed but the royalty could not be reversed — manual intervention required',
+        // 6. The artist's royalty. It is accrued once per order, so it can only be taken
+        //    back whole: when the order has been refunded in full. A refund of one line
+        //    or part of a price leaves it alone (royalty per line comes with per-line
+        //    accrual), and says so in the log rather than quietly.
+        if (!reserved || reserved.orderFullyRefunded) {
+            try {
+                await this.deps.royalties.reverseForOrder({
+                    orderId: refund.orderId,
+                    reason: `Refund ${refund.id}: ${refund.reason}`,
+                    reasonCode: 'REFUND_REVERSAL',
+                    actorId: access.userId,
+                    refundRequestId: refund.id,
+                    correlationId,
+                });
+            } catch (error) {
+                this.deps.logger.error(
+                    { err: error, refundRequestId: id, orderId: refund.orderId },
+                    'refund executed but the royalty could not be reversed — manual intervention required',
+                );
+            }
+        } else {
+            this.deps.logger.info(
+                { refundRequestId: id, orderId: refund.orderId, orderLineId: reserved.orderLineId },
+                'partial refund: the order is not fully refunded, so its royalty was not reversed',
             );
         }
 
@@ -829,6 +975,11 @@ export class RefundService {
                 resaleBlockedUntil: blockedUntil?.toISOString() ?? null,
                 claimRevokedAt: claimRevokedAt?.toISOString() ?? null,
                 issuedVia: issued ? 'GATEWAY_ADAPTER' : (options.issuedVia ?? 'OPERATOR'),
+                orderLineId: reserved?.orderLineId ?? null,
+                unitsTakenBack: units.length,
+                lineRefunded: reserved?.lineRefunded ?? null,
+                orderRefunded: reserved?.orderRefunded ?? null,
+                orderFullyRefunded: reserved?.orderFullyRefunded ?? null,
             },
             correlationId,
         });
@@ -836,9 +987,11 @@ export class RefundService {
         await this.deps.eventBus.publish(PAYMENT_EVENTS.REFUND_PROCESSED, {
             refundRequestId: id,
             orderId: refund.orderId,
+            orderLineId: reserved?.orderLineId ?? null,
             amount: refund.amount.toFixed(2),
             currency: refund.currency,
             claimRevoked: claimRevokedAt !== null,
+            orderFullyRefunded: reserved?.orderFullyRefunded ?? true,
         });
 
         return this.getById(id, access);
@@ -882,6 +1035,8 @@ export class RefundService {
             return;
         }
 
+        const providerFailed = (status: string | null) => status === 'FAILED' || status === 'CANCELED';
+        const previous = refund.gatewayStatus;
         const changed = await this.deps.refunds.setGatewayStatus({
             id: refund.id,
             status: update.status,
@@ -890,7 +1045,33 @@ export class RefundService {
         });
         if (changed === 0) return; // already knew — a retried or out-of-order delivery
 
-        if (update.status === 'FAILED' || update.status === 'CANCELED') {
+        // The refunded balance is money that really went back. A paid refund the
+        // provider then FAILS or CANCELS gave the buyer nothing, so it is taken out of
+        // the line's and the order's refunded total (and becomes refundable again);
+        // should the provider reverse itself, it goes back in.
+        if (refund.status === 'PROCESSED') {
+            if (providerFailed(update.status) && !providerFailed(previous)) {
+                await this.deps.orders.releaseRefund({
+                    orderId: refund.orderId,
+                    orderLineId: refund.orderLineId,
+                    amount: refund.amount.toFixed(2),
+                });
+            } else if (!providerFailed(update.status) && providerFailed(previous)) {
+                const retaken = await this.deps.orders.reserveRefund({
+                    orderId: refund.orderId,
+                    orderLineId: refund.orderLineId,
+                    amount: refund.amount.toFixed(2),
+                });
+                if (!retaken.ok) {
+                    this.deps.logger.error(
+                        { refundRequestId: refund.id, orderId: refund.orderId, reason: retaken.reason },
+                        'provider reversed a failed refund but its amount no longer fits the balance — manual action required',
+                    );
+                }
+            }
+        }
+
+        if (providerFailed(update.status)) {
             await this.flagFailedRefund(refund, update);
         } else {
             this.deps.logger.info(
@@ -1093,6 +1274,8 @@ export class RefundService {
         return {
             id: row.id,
             orderId: row.orderId,
+            orderLineId: row.orderLineId ?? null,
+            quantity: row.quantity ?? null,
             requestedById: row.requestedById,
             reason: row.reason,
             reasonCode: row.reasonCode,

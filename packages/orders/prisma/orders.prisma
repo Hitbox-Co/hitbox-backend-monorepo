@@ -157,6 +157,8 @@ model OrderLine {
 
   reservations   InventoryReservation[]
   units          OrderLineUnit[]
+  /// Refunds raised against this line, whatever their state.
+  refundRequests RefundRequest[]
 
   @@unique([orderId, position])
   @@index([productId])

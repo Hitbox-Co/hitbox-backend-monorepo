@@ -3,13 +3,13 @@
 One order can hold several lines, and one payment pays for all of them. This is
 the design, what is built, what is switched off, and how to roll it out.
 
-> **Status.** Phases 1 and 2 are built: schema, checkout, stock holds, Stripe, cart,
-> **per-line tax and shipping frozen at checkout, warehouses and shipping rates (with a staff
-> API), and invoices built from the frozen lines**. Multi-item checkout is **off by default**
-> (`MULTI_ITEM_CHECKOUT_ENABLED=false`) because packing, shipping and the NFC claim
-> still work one unit per order. Line-level refunds (phase 3), per-unit fulfilment, claims,
-> royalties and dashboards (phase 4) and the mobile app (phase 5) are **not built yet**. Do not
-> switch the flag on before phase 4 is deployed, or a multi-unit order can be paid for and not shipped.
+> **Status.** Phases 1 to 3 are built: schema, checkout, stock holds, Stripe, cart, per-line tax and
+> shipping frozen at checkout, warehouses and shipping rates (with a staff API), invoices built from the
+> frozen lines, **and line-level refunds with atomic balances and Stripe sync**. Multi-item checkout is
+> **off by default** (`MULTI_ITEM_CHECKOUT_ENABLED=false`) because packing, shipping and the NFC claim
+> still work one unit per order. Per-unit fulfilment, claims, royalties and dashboards (phase 4) and the
+> mobile app (phase 5) are **not built yet**. Do not switch the flag on before phase 4 is deployed, or a
+> multi-unit order can be paid for and not shipped.
 
 ---
 
@@ -57,6 +57,7 @@ in a later release, once nothing reads them.
 | `Order` | `subtotalAmount`, `taxAmount`, `shippingAmount`, `discountAmount`, `refundedAmount`, `checkoutKey` (basket fingerprint), `clientRequestKey` (unique per buyer) |
 | `InventoryReservation` | `orderLineId` |
 | `CartItem` | `quantity` (default 1) |
+| `RefundRequest` | `orderLineId` (the line it is against) and `quantity` (units it takes back) |
 | `Warehouse` (new, phase 2) | A place orders ship from. Per organization or platform-wide; one default each |
 | `ShippingRate` (new, phase 2) | What shipping costs, per market, aimed at a drop, a category or the whole market |
 | `OrderLine.warehouseId` | The warehouse the line ships from (foreign key since phase 2) |
@@ -167,6 +168,67 @@ invoice agree.
 
 ---
 
+## Refunds are per order line
+
+A refund is always against **one line** of the order, optionally for some of its units. An order can
+carry several refunds, one per line at a time, and a line can be refunded in several parts.
+
+```json
+POST /api/v1/refunds
+{
+  "orderId": "8c1e…",
+  "orderLineId": "5d0b…",      // required when the order has several lines; omit for a single-line order
+  "quantity": 1,               // optional: how many of the line's units come back (1 to 5)
+  "amount": "400.00",          // optional: defaults to what is left on the line
+  "reasonCode": "DEFECTIVE_ITEM", "reason": "…", "physicalReturnRequired": true
+}
+```
+
+**Balances.** `OrderLine.refundedAmount` and `Order.refundedAmount` are the money actually given back.
+A refund may ask for at most `min(line total − line refunded, order amount − order refunded)`, so a line
+can never be refunded past what it cost, and the order never past what was captured. The checks run at
+request time (for a clear error) **and again, atomically, when the refund is executed**: the amount is
+claimed from both balances in one transaction *before* any money moves, with
+`UPDATE … SET refundedAmount = refundedAmount + x WHERE refundedAmount + x <= total`, so two refunds racing
+for the last of a balance cannot both be paid.
+
+**Executing a refund** (`process`), in order:
+
+1. Claim the balance (above). If the line or the order would be exceeded: `400 PAYMENTS_AMOUNT_EXCEEDS_CAPTURE`,
+   nothing is sent to Stripe.
+2. Ask Stripe to refund that amount against the order's single charge. The idempotency key is
+   `refund:<refundRequestId>`, so a retry cannot send the money twice. If Stripe refuses, the claim is given
+   back and the refund stays `APPROVED` to try again.
+3. Mark the refund `PROCESSED`. If a second operator got there first, this attempt gives back its claim.
+4. Take back the units: revoke the claim of each unit this refund covers, quarantining a damaged tag.
+5. Update the order: it becomes `REFUNDED` **only when everything charged has been refunded**; otherwise it
+   keeps its status and shows the refunded amount. The units that came back are released to stock.
+6. Book the refund in the finance ledger, for this refund's own amount.
+7. Reverse the artist's royalty, **only when the order is now fully refunded** (see limits).
+
+**Which units come back.** The number named in `quantity`; otherwise every remaining unit of the line when the
+line is refunded in full or a return was confirmed; otherwise none: a goodwill refund of part of the price
+leaves the buyer with the item and its claim. Units are taken oldest first, and ones an earlier refund already
+released are skipped. A unit is released to stock only if it never shipped or its return was confirmed (and
+its tag step succeeded).
+
+**Stripe stays in sync.** The order's single payment is refunded in as many parts as there are refunds. A
+`refund.updated` / `refund.failed` event updates the refund's provider status as before. A **paid refund that
+Stripe then fails or cancels gave the buyer nothing**, so its amount is taken out of the line's and the order's
+refunded total and is refundable again; if Stripe reverses the failure, it is counted again. It is still
+flagged, audited and published (`payments.refund.failed`) for a person to look at; the claim revocation and any
+royalty reversal are not undone automatically. (This changes the earlier rule, under which a failed refund still
+counted against the refundable balance.)
+
+**Order status.** Only `REFUNDED` when `refundedAmount >= amount`. A lost dispute still refunds the **whole
+order** (every line in full) as before.
+
+**What the app sees.** The order detail's `lines[]` each carry `refundedAmount`, `refundable`, `canRequestRefund`
+and `refundBlockedReason`; `refunds[]` each carry `orderLineId` and `quantity`. One refund open on a line blocks
+that line only.
+
+---
+
 ## 3. Cart
 
 `CartItem` has a `quantity`. `POST /cart` accepts `quantity` (default 1);
@@ -197,9 +259,12 @@ removes only the paid lines' cart rows.
 
 ## 5. Rolling it out
 
-1. **Apply the migrations** `20261204100000_order_lines` and `20261204110000_shipping_and_warehouses`
-   (in `packages/shared/database/prisma/migrations`, `pnpm db:deploy`). The second only creates the
-   `Warehouse` and `ShippingRate` tables and the line's warehouse link.
+1. **Apply the migrations** `20261204100000_order_lines`, `20261204110000_shipping_and_warehouses` and
+   `20261204120000_refund_order_lines` (in `packages/shared/database/prisma/migrations`, `pnpm db:deploy`).
+   The second only creates the `Warehouse` and `ShippingRate` tables and the line's warehouse link. The third
+   adds `RefundRequest.orderLineId` and `quantity`, points every existing refund at its order's only line, and
+   **recomputes the refunded balances** from the refunds themselves, counting only refunds the provider has not
+   failed or cancelled.
    The first creates the tables and columns, then **backfills** one `OrderLine`
    (and one `OrderLineUnit` where the order owns a unit) per existing order, links existing
    holds to their line, and carries already-processed refunds onto `refundedAmount`.
@@ -211,7 +276,7 @@ removes only the paid lines' cart rows.
    line of one unit works exactly as before (old body shape, old response fields).
 3. **Set up shipping** (optional): create a warehouse and rates through the
    [staff API](shipping-rates.md). With none, every line ships free.
-4. **Deploy phases 3 and 4**, then set `MULTI_ITEM_CHECKOUT_ENABLED=true`.
+4. **Deploy phase 4**, then set `MULTI_ITEM_CHECKOUT_ENABLED=true`.
 5. Ship the app update (phase 5).
 
 Environment:
@@ -228,7 +293,7 @@ Environment:
 | Phase | Missing |
 |---|---|
 | 2 (rest) | An admin **screen** for warehouses and rates (the API exists); tax on shipping; discounts; weight- or zone-based rates; carrier integration |
-| 3 | Line-level refunds: `RefundRequest.orderLineId`, per-line and per-order refundable balances with an atomic cap, aggregate sync with Stripe refunds, partial-order refund status |
+| 3 (rest) | **Royalty per line.** The royalty is accrued once per order, so it is only reversed when the order is fully refunded; a refund of one line leaves it alone until accrual is per line (phase 4). Choosing *which* unit came back is by creation order, not by scanning the returned tag. An admin refund screen for lines. No real-Postgres test of the guarded balance SQL |
 | 4 | Packing a unit at a time (`/orders/:id/units`), shipping only when every unit is assigned, NFC claim and delivery per unit, royalty accrual per line, dashboard and artist-insights queries reading `OrderLine` |
 | 5 | The mobile app: cart checkout with `items`, per-line display, resume, per-line refund |
 | – | A real-Postgres concurrency test for `placeOrder`/`markPaid` (the suite uses a faked database) |

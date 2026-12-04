@@ -165,7 +165,8 @@ and always in the order's own `currency`.
 | `refunded` | Sum of `PROCESSED` refunds Stripe hasn't failed — money actually given back |
 | `refundFailed` | Sum of `PROCESSED` refunds Stripe then **failed or cancelled** (`gatewayStatus` `FAILED`/`CANCELED`). Non-zero = the order says refunded but the buyer has no money — show a red banner |
 | `refundInProgress` | Amount of the open refund (`REQUESTED`, `AWAITING_RETURN` or `APPROVED`), else `"0.00"` |
-| `refundable` | `charged − refunded − refundFailed`, never below zero — the most a new refund may ask for (a failed refund is fixed by an operator, not by a second request) |
+| `refundable` | `charged − refunded`, never below zero — the most all refunds together may still take. A refund Stripe failed or cancelled gave the buyer nothing, so it does not use this up: its amount is refundable again (it still shows in `refundFailed` for an operator) |
+| `lines` | One entry per order line: `lineId`, `position`, `charged`, `refunded`, `refundInProgress`, `refundable` (the line's balance, and never more than the order has left), `canRequestRefund`, `refundBlockedReason`, `openRefundId`. Empty for an order with no line rows. With lines, the top-level `canRequestRefund` means **some line can** |
 | `openRefundId` | The open refund's id, for a "View refund in progress" link |
 | `returnWindowEndsAt` | `deliveredAt` + `RETURN_WINDOW_DAYS` (10). `null` until delivered |
 | `returnWindowOpen` | `true` until `returnWindowEndsAt` (also before delivery). When `false`, no **return** can be placed by anyone — turn the "item must be returned" toggle off and disable it |
@@ -176,7 +177,7 @@ and always in the order's own `currency`.
 |---|---|---|
 | `NO_PERMISSION` | The caller lacks `order:refund:global` | Hide the button |
 | `ORDER_NOT_REFUNDABLE` | Order isn't `PAID`, `PROCESSING`, `SHIPPED` or `DELIVERED` (e.g. pending, cancelled, already `REFUNDED`) | Disable: "This order can't be refunded" |
-| `REFUND_IN_PROGRESS` | A refund is already open — only one at a time | Replace with "View refund in progress" → `openRefundId` |
+| `REFUND_IN_PROGRESS` | A refund is already open **on this line** — one at a time per line (other lines are not blocked) | Replace with "View refund in progress" → `openRefundId` |
 | `RETURN_WINDOW_CLOSED` | **Buyer screens only.** Delivered more than 10 days ago. Staff never get this — past the window they may still refund with nothing sent back | "Return window closed on …" |
 | `FULLY_REFUNDED` | `refundable` is `0.00` | Disable: "Fully refunded" |
 
@@ -428,6 +429,7 @@ A buyer can raise one on their own order; anyone raising it **for** a buyer
   "orderId": "8c1e…",
   "reasonCode": "DEFECTIVE_ITEM",
   "reason": "Print peeled after the first wash; the sleeve seam has split as well.",
+  "orderLineId": "5d0b…",
   "amount": "29.00",
   "physicalReturnRequired": true,
   "evidenceAssetIds": ["a91f…", "b20c…"]
@@ -437,9 +439,11 @@ A buyer can raise one on their own order; anyone raising it **for** a buyer
 | Field | Rules |
 |---|---|
 | `orderId` | Required |
+| `orderLineId` | The order line to refund. **Required when the order has more than one line** (`400 PAYMENTS_ORDER_LINE_REQUIRED`, with the lines in `details`); optional (the only line) when it has one. A line not on the order is `404 PAYMENTS_ORDER_LINE_NOT_FOUND`. Take it from the order detail's `lines[].id` |
+| `quantity` | Optional, 1 to 5 and no more than the line has (`400 PAYMENTS_REFUND_QUANTITY_INVALID`): how many of the line's units come back. Omit to mean all of them when the line is refunded in full or a return is confirmed, and none for a goodwill refund of part of the price |
 | `reasonCode` | `DEFECTIVE_ITEM`, `DEFECTIVE_TAG`, `NOT_AS_DESCRIBED`, `NOT_DELIVERED`, `DUPLICATE_CHARGE`, `BUYER_CHANGED_MIND`, `FRAUDULENT_CHARGE`, `OTHER` |
 | `reason` | The description. 1–1000 chars, trimmed; **≥ 20 on a buyer's return** (6.0) |
-| `amount` | Optional — omit for a full refund. A partial amount is allowed (never more than `money.refundable`), but **processing any refund marks the order `REFUNDED`**, so an order gets one refund — make it the right amount |
+| `amount` | Optional — omit to refund what is left on the line. A partial amount is allowed, never more than that line's balance (`lines[].refundable`) and never more than the order has left (`AMOUNT_EXCEEDS_CAPTURE`); zero or nothing left is `400 PAYMENTS_REFUND_AMOUNT_INVALID`. **The order becomes `REFUNDED` only once everything it was charged has been refunded**, so a line, or a line in parts, can be refunded one refund at a time |
 | `physicalReturnRequired` | Default `true`. Set `false` for e.g. `NOT_DELIVERED` or `DUPLICATE_CHARGE`, where there's nothing to send back |
 | `evidenceAssetIds` | Photo asset ids from 6.0, in display order. 0–8, no duplicates. **At least 1 on a buyer's return** |
 
@@ -680,7 +684,10 @@ quarantined before it's free and is never on sale in between.
 | Shipped, and the **return was received** (`confirm-return`, 6.4), tag `INTACT` | **Back in stock** and sellable straight away: checkout can sell it, and packing offers and accepts it |
 | Shipped, return received, tag `DAMAGED` / `MISSING` / `TAMPERED` | Released from the order but **quarantined** (`resaleBlocked`, tag `DISPUTED`) until `resaleBlockedUntil`; neither checkout nor packing will use it. Lift the block with the SKU inventory tools ([admin/sku-inventory-management.md](../admin/sku-inventory-management.md)) once it's checked. |
 | Shipped, **no return** (`physicalReturnRequired: false`, e.g. lost in transit), or a **lost dispute** (8) | **Stays on the order**: the item is still with the buyer or the courier, so it isn't offered for sale |
+| A **goodwill refund of part of the price** (nothing returned, line not refunded in full, no `quantity`) | **Stays with the buyer**, claim and all: no unit is taken back |
 
+On an order with several lines, "the unit" above means the units of **the line being refunded** (the number in
+`quantity`, else all of its remaining units), taken oldest first; the other lines are untouched.
 "Back in stock" means the order lets go of the unit: the order's `skuId` is
 cleared and its stock hold is `RELEASED`. The released hold row, and the
 `REFUNDED` status-history entry (`metadata.releasedSkuId`), keep the record
@@ -868,9 +875,10 @@ POST /api/v1/refunds  { "orderId": "…", "reasonCode": "OTHER", "reason": "Late
   but the order is now REFUNDED → canRequestRefund false (ORDER_NOT_REFUNDABLE)
 ```
 
-Today an order gets one refund: processing marks it `REFUNDED` even when the
-amount was partial. Asking for more than `money.refundable` is refused with
-`400 PAYMENTS_AMOUNT_EXCEEDS_CAPTURE`.
+A line can be refunded in several parts, and each line of an order separately: the order becomes
+`REFUNDED` only when the refunds add up to everything it was charged. Asking for more than the line's balance
+(or the order's) is refused with `400 PAYMENTS_AMOUNT_EXCEEDS_CAPTURE`. How refunds work across lines, and what
+is not built yet: [multi-item-orders.md](multi-item-orders.md#refunds-are-per-order-line).
 
 ---
 

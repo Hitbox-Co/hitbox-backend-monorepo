@@ -528,9 +528,11 @@ Request a refund on your own order. This is also how to **cancel a paid order**.
 | Field | Rules | Default |
 |---|---|---|
 | `orderId` | uuid, required | — |
+| `orderLineId` | uuid. The item to refund: **required when the order has several items** (`PAYMENTS_ORDER_LINE_REQUIRED`), optional when it has one. Take it from the order detail's `lines[].id` | the only line |
+| `quantity` | int 1–5, no more than the item has. How many units come back | all, if the item is refunded in full or a return is confirmed |
 | `reasonCode` | `DEFECTIVE_ITEM` `DEFECTIVE_TAG` `NOT_AS_DESCRIBED` `NOT_DELIVERED` `DUPLICATE_CHARGE` `BUYER_CHANGED_MIND` `FRAUDULENT_CHARGE` `OTHER` | required |
 | `reason` | string, trimmed, 1–1000 chars. **At least 20 chars on a return** | required |
-| `amount` | decimal string, ≤ 2 decimals (`"1200.00"`) | the full order amount |
+| `amount` | decimal string, ≤ 2 decimals (`"1200.00"`). Never more than is left on that item | what is left on the item |
 | `physicalReturnRequired` | boolean | **`true`** |
 | `evidenceAssetIds` | uuid array, max 8, no duplicates. **At least 1 on a return** | `[]` |
 
@@ -642,9 +644,15 @@ A buyer may request a refund when **all** are true (this is what
 | Rule | Otherwise |
 |---|---|
 | Order is `PAID`, `PROCESSING`, `SHIPPED` or `DELIVERED` | `ORDER_NOT_REFUNDABLE` |
-| No refund is open (`REQUESTED`, `AWAITING_RETURN`, `APPROVED`) | `REFUND_IN_PROGRESS` |
+| No refund is open **on that item** (`REQUESTED`, `AWAITING_RETURN`, `APPROVED`). Other items of the order are not blocked | `REFUND_IN_PROGRESS` |
 | Delivered less than 10 days ago, or not delivered yet | `RETURN_WINDOW_CLOSED` |
-| Something is left to refund (order amount − processed refunds > 0) | `FULLY_REFUNDED` |
+| Something is left to refund on the item (its price − refunds paid on it > 0, and the order has something left) | `FULLY_REFUNDED` |
+
+An item can be refunded in several parts, and each item of an order separately. The order shows `REFUNDED`
+only once everything it was charged has been refunded; until then it keeps its status and the order detail
+shows what has been refunded. Each item in the order detail (`lines[]`) tells the app whether to show a Refund
+button (`canRequestRefund`, `refundable`, `refundBlockedReason`). See
+[../orders/multi-item-orders.md](../orders/multi-item-orders.md#refunds-are-per-order-line).
 
 On a return (`physicalReturnRequired: true`) the buyer must also give a
 description of 20+ characters and 1–8 photos.

@@ -371,7 +371,10 @@ order **totals**. Each line shows the price, tax and shipping it was placed with
       "discountAmount": "0.00",
       "lineTotal": "2300.00",       // subtotal + shippingAmount − discountAmount
       "refundedAmount": "0.00",
-      "shippingProvider": "Delhivery"   // null when no shipping rate applied
+      "shippingProvider": "Delhivery",  // null when no shipping rate applied
+      "refundable": "2300.00",          // what a new refund on THIS line may ask for
+      "canRequestRefund": true,         // show Refund on this line; send `id` as `orderLineId` to POST /refunds
+      "refundBlockedReason": null       // REFUND_IN_PROGRESS (on this line), FULLY_REFUNDED, ORDER_NOT_REFUNDABLE, RETURN_WINDOW_CLOSED
     }
   ],
   "totals": {
@@ -384,6 +387,12 @@ order **totals**. Each line shows the price, tax and shipping it was placed with
 
 `lines` is empty for an order that has no line rows. The top-level `product`, `quantity`, `amount`
 and `unitPrice` still describe the first line, for older app builds.
+
+**Refunds are per line.** Each entry of `refunds[]` carries `orderLineId` (the line it is for) and `quantity`
+(units it takes back, or `null`). One refund open on a line blocks that line only; `actions.canRequestRefund`
+is true when *some* line can take one. A line can be refunded in parts. The order shows status `REFUNDED` only
+once everything it was charged has been refunded. See
+[../orders/multi-item-orders.md](../orders/multi-item-orders.md#refunds-are-per-order-line).
 
 Errors: `404 ORDERS_NOT_FOUND` (no such order, or not yours).
 

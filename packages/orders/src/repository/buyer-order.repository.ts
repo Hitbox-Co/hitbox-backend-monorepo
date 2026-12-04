@@ -116,6 +116,7 @@ const detailSelect = {
         orderBy: { createdAt: 'desc' },
         select: {
             id: true, status: true, reasonCode: true, reason: true, amount: true, currency: true,
+            orderLineId: true, quantity: true,
             physicalReturnRequired: true, physicalReturnConfirmedAt: true, rejectionReason: true,
             processedAt: true, gatewayStatus: true, createdAt: true,
             // How many photos the buyer attached. The photos themselves (with

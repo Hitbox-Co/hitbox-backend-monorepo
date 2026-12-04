@@ -52,6 +52,7 @@ function build(opts: {
         : opts.order;
     const refunds = {
         findOpenForOrder: jest.fn(async () => null),
+        findOpenForLine: jest.fn(async () => null),
         refundedTotal: jest.fn(async () => new Prisma.Decimal(0)),
         findAttachedAssetIds: jest.fn(async () => opts.attached ?? []),
         create: jest.fn(async (data: Record<string, unknown>, evidence: { mediaAssetIds: string[] }) => {

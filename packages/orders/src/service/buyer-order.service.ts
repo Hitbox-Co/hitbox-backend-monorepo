@@ -258,6 +258,7 @@ export class BuyerOrderService {
             currency: order.currency,
             payments: order.paymentTransactions,
             refunds: order.refundRequests,
+            lines: (order.lines ?? []).map((line) => ({ id: line.id, position: line.position, lineTotal: line.lineTotal })),
             callerCanRefund: true,
             callerIsBuyer: true,
             deliveredAt: order.deliveredAt,
@@ -318,6 +319,9 @@ export class BuyerOrderService {
                 lineTotal: line.lineTotal.toFixed(2),
                 refundedAmount: line.refundedAmount.toFixed(2),
                 shippingProvider: (line.snapshot as { shipping?: { providerName?: string } | null } | null)?.shipping?.providerName ?? null,
+                refundable: money.lines.find((m) => m.lineId === line.id)?.refundable ?? line.lineTotal.toFixed(2),
+                canRequestRefund: money.lines.find((m) => m.lineId === line.id)?.canRequestRefund ?? false,
+                refundBlockedReason: money.lines.find((m) => m.lineId === line.id)?.refundBlockedReason ?? null,
             })),
             totals: {
                 subtotal: order.subtotalAmount.toFixed(2),
@@ -338,6 +342,8 @@ export class BuyerOrderService {
             },
             refunds: order.refundRequests.map((r) => ({
                 id: r.id,
+                orderLineId: r.orderLineId ?? null,
+                quantity: r.quantity ?? null,
                 status: r.status,
                 statusLabel: REFUND_LABELS[r.status] ?? r.status,
                 reasonCode: r.reasonCode,

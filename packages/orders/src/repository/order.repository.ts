@@ -89,10 +89,20 @@ const detailSelect = {
     },
     // Newest first: the ACTIVE one, then any it replaced.
     shipments: { orderBy: { createdAt: 'desc' } },
+    // The order's lines, each with its own refund balance.
+    lines: {
+        orderBy: { position: 'asc' },
+        select: {
+            id: true, position: true, quantity: true, unitPrice: true, subtotal: true, taxRate: true,
+            taxAmount: true, shippingAmount: true, discountAmount: true, lineTotal: true, refundedAmount: true,
+            drop: { select: { id: true, name: true, groupCode: true } },
+        },
+    },
     refundRequests: {
         orderBy: { createdAt: 'desc' },
         select: {
-            id: true, status: true, amount: true, currency: true, reason: true, reasonCode: true,
+            id: true, orderLineId: true, quantity: true,
+            status: true, amount: true, currency: true, reason: true, reasonCode: true,
             physicalReturnRequired: true, physicalReturnConfirmedAt: true, nfcTagCondition: true,
             approvedAt: true, rejectionReason: true, gatewayRefundId: true, processedAt: true,
             gatewayStatus: true, gatewayFailureReason: true, gatewayStatusAt: true,

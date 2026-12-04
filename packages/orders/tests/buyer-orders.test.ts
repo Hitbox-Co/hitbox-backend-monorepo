@@ -214,3 +214,76 @@ describe('GET /orders/:orderId: lines and totals', () => {
         await expect(service.get('buyer-1', 'o1')).resolves.toMatchObject({ lines: [] });
     });
 });
+
+describe('GET /orders/:orderId: refunds per line', () => {
+    const lineRow = (id: string, position: number, lineTotal: string) => ({
+        id, position, quantity: 1, unitPrice: dec(lineTotal), subtotal: dec(lineTotal),
+        taxRate: dec('12'), taxAmount: dec('0.00'), shippingAmount: dec('0.00'), discountAmount: dec('0.00'),
+        lineTotal: dec(lineTotal), refundedAmount: dec('0.00'), snapshot: null, variant: null, drop,
+    });
+    const twoLines = [lineRow('l1', 1, '1000.00'), lineRow('l2', 2, '1499.00')];
+    const refund = (over: Record<string, unknown>) => ({
+        id: 'r1', status: 'AWAITING_RETURN', reasonCode: 'DEFECTIVE_ITEM', reason: 'Torn seam', amount: dec('1000.00'), currency: 'INR',
+        orderLineId: 'l1', quantity: null,
+        physicalReturnRequired: true, physicalReturnConfirmedAt: null, rejectionReason: null, processedAt: null, gatewayStatus: null,
+        createdAt: at(8), _count: { evidence: 0 }, ...over,
+    });
+
+    it('a refund open on one line blocks that line only; the order can still take a refund on the other', async () => {
+        const { service } = build({ detail: detailRow({ lines: twoLines, refundRequests: [refund({})] }) });
+        const d = await service.get('buyer-1', 'o1');
+
+        expect(d.lines.map((l) => [l.id, l.canRequestRefund, l.refundBlockedReason])).toEqual([
+            ['l1', false, 'REFUND_IN_PROGRESS'],
+            ['l2', true, null],
+        ]);
+        expect(d.actions).toMatchObject({ canRequestRefund: true, refundBlockedReason: null });
+    });
+
+    it('shows how much more each line can be refunded', async () => {
+        const { service } = build({ detail: detailRow({
+            lines: twoLines,
+            refundRequests: [refund({ status: 'PROCESSED', amount: dec('400.00'), processedAt: at(9), gatewayStatus: 'SUCCEEDED' })],
+        }) });
+        const d = await service.get('buyer-1', 'o1');
+        expect(d.lines[0]).toMatchObject({ refundable: '600.00', canRequestRefund: true });
+        expect(d.lines[1]).toMatchObject({ refundable: '1499.00' });
+    });
+
+    it('a line refunded in full is closed, and with every line closed the order says fully refunded', async () => {
+        const { service } = build({ detail: detailRow({
+            lines: twoLines,
+            refundRequests: [
+                refund({ id: 'r1', status: 'PROCESSED', amount: dec('1000.00'), orderLineId: 'l1', processedAt: at(9) }),
+                refund({ id: 'r2', status: 'PROCESSED', amount: dec('1499.00'), orderLineId: 'l2', processedAt: at(9) }),
+            ],
+        }) });
+        const d = await service.get('buyer-1', 'o1');
+        expect(d.lines.every((l) => !l.canRequestRefund && l.refundBlockedReason === 'FULLY_REFUNDED')).toBe(true);
+        expect(d.actions).toMatchObject({ canRequestRefund: false, refundBlockedReason: 'FULLY_REFUNDED' });
+    });
+
+    it('each refund says which line it is for, and how many units', async () => {
+        const { service } = build({ detail: detailRow({ lines: twoLines, refundRequests: [refund({ orderLineId: 'l2', quantity: 1 })] }) });
+        const d = await service.get('buyer-1', 'o1');
+        expect(d.refunds[0]).toMatchObject({ orderLineId: 'l2', quantity: 1 });
+    });
+
+    it('a refund that predates lines reads as the first line, and shows no line id', async () => {
+        const { service } = build({ detail: detailRow({ lines: twoLines, refundRequests: [refund({ orderLineId: null })] }) });
+        const d = await service.get('buyer-1', 'o1');
+        expect(d.refunds[0]!.orderLineId).toBeNull();
+        expect(d.lines[0]).toMatchObject({ canRequestRefund: false, refundBlockedReason: 'REFUND_IN_PROGRESS' });
+        expect(d.lines[1]!.canRequestRefund).toBe(true);
+    });
+
+    it('a refund the provider failed gives its line back', async () => {
+        const { service } = build({ detail: detailRow({
+            lines: twoLines,
+            refundRequests: [refund({ status: 'PROCESSED', amount: dec('1000.00'), gatewayStatus: 'FAILED', processedAt: at(9) })],
+        }) });
+        const d = await service.get('buyer-1', 'o1');
+        expect(d.lines[0]).toMatchObject({ refundable: '1000.00', canRequestRefund: true });
+        expect(d.refunds[0]!.failed).toBe(true);
+    });
+});

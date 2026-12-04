@@ -178,9 +178,31 @@ export interface OrderDetail extends OrderListItem {
         createdAt: string;
         updatedAt: string;
     }[];
+    /**
+     * The order's lines with the price, tax, shipping and refund balance each was placed
+     * with. Only with `payment-royalty:read`.
+     */
+    lines?: {
+        id: string;
+        position: number;
+        product: { id: string; name: string; code: string };
+        quantity: number;
+        unitPrice: string;
+        subtotal: string;
+        taxRate: string;
+        taxAmount: string;
+        shippingAmount: string;
+        discountAmount: string;
+        lineTotal: string;
+        /** Processed refunds against this line; never more than `lineTotal`. */
+        refundedAmount: string;
+    }[];
     /** Only with `payment-royalty:read`. Newest first. */
     refunds?: {
         id: string;
+        /** The line the refund is for. Null only on a refund that predates order lines. */
+        orderLineId: string | null;
+        quantity: number | null;
         status: string;
         reasonCode: string;
         reason: string | null;

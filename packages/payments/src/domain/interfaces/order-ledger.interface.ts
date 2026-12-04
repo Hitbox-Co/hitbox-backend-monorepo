@@ -136,13 +136,55 @@ export interface IOrderLedger {
      */
     markRefunded(input: {
         orderId: string;
+        /**
+         * The line this refund was for. With it (or `releaseSkuIds`) only that line
+         * is touched and the order becomes REFUNDED only once it is fully refunded;
+         * with neither, the WHOLE order is refunded (a lost dispute).
+         */
+        orderLineId?: string | null;
         refundedAt: Date;
         /** Recorded on the order's status history. */
         refundRequestId?: string;
         actorId?: string | null;
         /** The shipped item came back (return confirmed) — release it to stock. */
         unitReturned?: boolean;
+        /** The units coming back, to be released to stock when they never shipped or were returned. */
+        releaseSkuIds?: string[];
     }): Promise<boolean>;
+
+    /**
+     * Claims `amount` of a line's, and its order's, refundable balance BEFORE the money
+     * moves. Atomic: it succeeds only while neither the line nor the order would be
+     * refunded past what was charged, so two refunds racing for the last of a balance
+     * cannot both win. `orderLineId: null` means the order's only line.
+     */
+    reserveRefund(input: {
+        orderId: string;
+        orderLineId: string | null;
+        amount: string;
+    }): Promise<
+        | {
+            ok: true;
+            orderLineId: string;
+            lineRefunded: string;
+            lineFullyRefunded: boolean;
+            orderRefunded: string;
+            orderFullyRefunded: boolean;
+        }
+        | { ok: false; reason: 'LINE_NOT_FOUND' | 'LINE_BALANCE' | 'ORDER_BALANCE' }
+    >;
+
+    /** Gives a reserved amount back: the money did not move, or the provider failed or cancelled the refund. */
+    releaseRefund(input: { orderId: string; orderLineId: string | null; amount: string }): Promise<void>;
+
+    /** The units of a line, oldest first: which are claimed, which were already let go. Null when there is no such line. */
+    findLineUnits(input: { orderId: string; orderLineId: string | null }): Promise<{
+        orderLineId: string;
+        quantity: number;
+        lineTotal: string;
+        refundedAmount: string;
+        units: { unitId: string; skuId: string; claimId: string | null; released: boolean }[];
+    } | null>;
 
     /** The money facts a refund or a chargeback needs. */
     findOrderSummary(orderId: string): Promise<{
@@ -158,6 +200,15 @@ export interface IOrderLedger {
         refundedAmount: string;
         /** How many lines the order has. */
         lineCount: number;
+        /** Each line with its own refund balance, in order. Empty for an order with no line rows. */
+        lines: {
+            id: string;
+            position: number;
+            quantity: number;
+            lineTotal: string;
+            /** Processed refunds against this line. */
+            refundedAmount: string;
+        }[];
         currency: string;
         gateway: string;
         /** When the item was delivered — starts the return window. Null until then. */

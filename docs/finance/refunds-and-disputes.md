@@ -6,6 +6,17 @@ Two ways money goes back out, with almost nothing in common.
 > response shapes, `allowedActions`, the order's `money` summary — is
 > [orders/order-payments-and-refunds-api.md](../orders/order-payments-and-refunds-api.md).
 
+## Refunds are per order line
+
+An order can have several lines, and a refund is against **one line** (`RefundRequest.orderLineId`), for all or
+part of what that line cost. One line has at most one open refund at a time; other lines are independent. When a
+refund is executed its amount is first claimed from the line's and the order's refundable balance in one atomic
+step (so a line is never refunded past its price, nor the order past what was captured), then sent to Stripe
+against the order's single charge. The order becomes `REFUNDED` only once everything it was charged has been
+refunded. A refund Stripe fails or cancels gives its amount back to the balances. The artist's royalty is
+reversed only when the order is fully refunded. A lost dispute still refunds the whole order. Details, units and
+limits: [../orders/multi-item-orders.md](../orders/multi-item-orders.md#refunds-are-per-order-line).
+
 ## The refund workflow (D4-35)
 
 The source document specifies six steps:

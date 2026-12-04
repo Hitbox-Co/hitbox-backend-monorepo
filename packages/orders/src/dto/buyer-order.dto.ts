@@ -95,6 +95,10 @@ export interface BuyerAddress {
 
 export interface BuyerOrderRefund {
     id: string;
+    /** The order line this refund is for. Null only on a refund that predates order lines. */
+    orderLineId: string | null;
+    /** Units it takes back, when it named a number. */
+    quantity: number | null;
     /** REQUESTED, AWAITING_RETURN, APPROVED, PROCESSED, REJECTED */
     status: string;
     statusLabel: string;
@@ -138,6 +142,15 @@ export interface BuyerOrderLine {
     refundedAmount: string;
     /** The carrier chosen for the line, when a shipping rate applied. */
     shippingProvider: string | null;
+    /** What a new refund on this line may ask for (its balance, never more than the order has left). */
+    refundable: string;
+    /** True when a refund can be started on THIS line now: send its `id` as `orderLineId` to `POST /refunds`. */
+    canRequestRefund: boolean;
+    /**
+     * Why not, when `canRequestRefund` is false: ORDER_NOT_REFUNDABLE, REFUND_IN_PROGRESS (on this line),
+     * RETURN_WINDOW_CLOSED, FULLY_REFUNDED.
+     */
+    refundBlockedReason: string | null;
 }
 
 /** The order's money, as the sum of its lines. */

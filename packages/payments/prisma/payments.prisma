@@ -136,10 +136,23 @@ model RefundRequest {
   createdAt                 DateTime
   updatedAt                 DateTime
 
+  /// The order line this refund is for. A refund is always against ONE line, so
+  /// each line has its own balance (`OrderLine.refundedAmount`) and an order can
+  /// carry several refunds. Null only on a row that predates order lines (the
+  /// migration fills it in); the service reads null as "the order's only line".
+  orderLineId               String?          @db.Uuid
+  orderLine                 OrderLine?       @relation(fields: [orderLineId], references: [id])
+  /// How many of the line's units this refund takes back (the units that are
+  /// returned and, if claimed, have their claim revoked). Null: all of the line's
+  /// units when the line is refunded in full, or a return has been confirmed;
+  /// none for a goodwill refund of part of the price.
+  quantity                  Int?
+
   /// The buyer's photos of the item, attached when the return was placed.
   evidence                  RefundEvidence[]
 
   @@index([orderId])
+  @@index([orderLineId])
   @@index([status, createdAt])
   @@index([gatewayStatus])
   @@index([gatewayRefundId])

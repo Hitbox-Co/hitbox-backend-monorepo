@@ -39,13 +39,17 @@ function build(opts: {
         setGatewayStatus: jest.fn(async () => opts.changed ?? 1),
     };
     const payments = { findByGatewayRef: jest.fn(async () => opts.payment ?? null) };
+    const orders = {
+        releaseRefund: jest.fn(async () => undefined),
+        reserveRefund: jest.fn(async () => ({ ok: true as const })),
+    };
     const audit = { record: jest.fn(async () => undefined), emit: jest.fn() };
     const eventBus = { publish: jest.fn(async () => undefined) };
     const service = new RefundService({
         refunds: refunds as never,
         payments: payments as never,
         gatewayConfigs: {} as never,
-        orders: {} as never,
+        orders: orders as never,
         finance: {} as never,
         royalties: {} as never,
         claims: {} as never,
@@ -55,7 +59,7 @@ function build(opts: {
         logger: silentLogger,
     });
     const process = jest.spyOn(service, 'process').mockResolvedValue({} as never);
-    return { service, refunds, payments, audit, eventBus, process };
+    return { service, refunds, payments, audit, eventBus, process, orders };
 }
 
 const update = (over: Partial<GatewayRefundUpdate> = {}): GatewayRefundUpdate => ({
@@ -156,5 +160,67 @@ describe('applyGatewayRefundUpdate — a refund issued in the Stripe dashboard',
         const { service, payments } = build();
         await service.applyGatewayRefundUpdate(update({ refundRequestId: null, status: 'FAILED' }));
         expect(payments.findByGatewayRef).not.toHaveBeenCalled();
+    });
+});
+
+/**
+ * The refunded balance of a line and its order is money that really went back. A
+ * refund the provider fails or cancels is taken out of it, and goes back in if the
+ * provider reverses itself.
+ */
+describe('applyGatewayRefundUpdate: the refunded balance follows the provider', () => {
+    const lineRefund = (over: Record<string, unknown> = {}) => refundRow({ orderLineId: 'line-1', ...over });
+
+    it.each(['FAILED', 'CANCELED'] as const)('a %s refund gives its amount back to the line and the order', async (status) => {
+        const { service, orders } = build({ byId: lineRefund() });
+        await service.applyGatewayRefundUpdate(update({ status }));
+        expect(orders.releaseRefund).toHaveBeenCalledTimes(1);
+        expect(orders.releaseRefund).toHaveBeenCalledWith({ orderId: 'o1', orderLineId: 'line-1', amount: '2499.00' });
+    });
+
+    it('still flags it for a person, as before', async () => {
+        const { service, audit, eventBus, orders } = build({ byId: lineRefund() });
+        await service.applyGatewayRefundUpdate(update({ status: 'FAILED', failureReason: 'card_closed' }));
+        expect(orders.releaseRefund).toHaveBeenCalled();
+        expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ result: 'FAILURE' }));
+        expect(eventBus.publish).toHaveBeenCalledWith(PAYMENT_EVENTS.REFUND_FAILED, expect.objectContaining({ refundRequestId: 'r1' }));
+    });
+
+    it('a repeated failure gives nothing back twice', async () => {
+        const { service, orders } = build({ byId: lineRefund({ gatewayStatus: 'FAILED' }), changed: 0 });
+        await service.applyGatewayRefundUpdate(update({ status: 'FAILED' }));
+        expect(orders.releaseRefund).not.toHaveBeenCalled();
+    });
+
+    it('FAILED then CANCELED is still one give-back (it was already failed)', async () => {
+        const { service, orders } = build({ byId: lineRefund({ gatewayStatus: 'FAILED' }) });
+        await service.applyGatewayRefundUpdate(update({ status: 'CANCELED' }));
+        expect(orders.releaseRefund).not.toHaveBeenCalled();
+    });
+
+    it('a refund that is not paid yet has nothing to give back', async () => {
+        const { service, orders } = build({ byId: lineRefund({ status: 'APPROVED' }) });
+        await service.applyGatewayRefundUpdate(update({ status: 'FAILED' }));
+        expect(orders.releaseRefund).not.toHaveBeenCalled();
+    });
+
+    it('a pending or succeeded refund does not touch the balance', async () => {
+        const { service, orders } = build({ byId: lineRefund() });
+        await service.applyGatewayRefundUpdate(update({ status: 'SUCCEEDED' }));
+        expect(orders.releaseRefund).not.toHaveBeenCalled();
+        expect(orders.reserveRefund).not.toHaveBeenCalled();
+    });
+
+    it('if the provider reverses a failure, the amount is counted again', async () => {
+        const { service, orders } = build({ byId: lineRefund({ gatewayStatus: 'FAILED' }) });
+        await service.applyGatewayRefundUpdate(update({ status: 'SUCCEEDED' }));
+        expect(orders.reserveRefund).toHaveBeenCalledWith({ orderId: 'o1', orderLineId: 'line-1', amount: '2499.00' });
+        expect(orders.releaseRefund).not.toHaveBeenCalled();
+    });
+
+    it('a refund that predates order lines (no line recorded) is released against the order\'s only line', async () => {
+        const { service, orders } = build({ byId: refundRow() });
+        await service.applyGatewayRefundUpdate(update({ status: 'FAILED' }));
+        expect(orders.releaseRefund).toHaveBeenCalledWith({ orderId: 'o1', orderLineId: undefined, amount: '2499.00' });
     });
 });

@@ -252,7 +252,22 @@ export const requestRefundSchema = z.object({
      * rather than here because it depends on who is asking.
      */
     reason: z.string().trim().min(1).max(1000),
-    /** Defaults to the order's full amount. */
+    /**
+     * The order line to refund. Required when the order has more than one line
+     * (a refund is always against one line); optional, meaning the only line,
+     * when it has one.
+     */
+    orderLineId: uuid.optional(),
+    /**
+     * How many of that line's units are coming back (1 to 5). Leave out to mean all
+     * of them when the whole line is refunded or a return is confirmed, and none for
+     * a goodwill refund of part of the price.
+     */
+    quantity: z.coerce.number().int().min(1).max(ORDER_LINE_MAX_QUANTITY).optional(),
+    /**
+     * Defaults to what is still refundable on the line (its total minus refunds
+     * already paid), and never more than is left on the order.
+     */
     amount: money.optional(),
     /** Digital-only orders skip the AWAITING_RETURN hold. */
     physicalReturnRequired: z.boolean().default(true),
@@ -476,6 +491,10 @@ export interface GatewayConfigView {
 export interface RefundView {
     id: string;
     orderId: string;
+    /** The line this refund is for. Null only on a refund that predates order lines. */
+    orderLineId: string | null;
+    /** Units this refund takes back; null = decided by the rules (see `quantity` on the request). */
+    quantity: number | null;
     requestedById: string;
     reason: string;
     reasonCode: string;

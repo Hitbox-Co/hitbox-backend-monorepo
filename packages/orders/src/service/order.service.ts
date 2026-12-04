@@ -158,6 +158,7 @@ export class OrderService {
                 currency: order.currency,
                 payments: order.paymentTransactions,
                 refunds: order.refundRequests,
+                lines: order.lines.map((line) => ({ id: line.id, position: line.position, lineTotal: line.lineTotal })),
                 callerCanRefund: view.canRefund === true,
                 // Staff: a closed window means "no return", not "no refund".
                 deliveredAt: order.deliveredAt,
@@ -177,8 +178,24 @@ export class OrderService {
                 createdAt: payment.createdAt.toISOString(),
                 updatedAt: payment.updatedAt.toISOString(),
             }));
+            detail.lines = order.lines.map((line) => ({
+                id: line.id,
+                position: line.position,
+                product: { id: line.drop.id, name: line.drop.name, code: line.drop.groupCode },
+                quantity: line.quantity,
+                unitPrice: line.unitPrice.toFixed(2),
+                subtotal: line.subtotal.toFixed(2),
+                taxRate: line.taxRate.toFixed(3),
+                taxAmount: line.taxAmount.toFixed(2),
+                shippingAmount: line.shippingAmount.toFixed(2),
+                discountAmount: line.discountAmount.toFixed(2),
+                lineTotal: line.lineTotal.toFixed(2),
+                refundedAmount: line.refundedAmount.toFixed(2),
+            }));
             detail.refunds = order.refundRequests.map((refund) => ({
                 id: refund.id,
+                orderLineId: refund.orderLineId ?? null,
+                quantity: refund.quantity ?? null,
                 status: refund.status,
                 reasonCode: refund.reasonCode,
                 reason: refund.reason,

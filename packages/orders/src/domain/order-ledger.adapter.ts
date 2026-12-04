@@ -1,4 +1,4 @@
-import type { Prisma } from '@hitbox/database';
+import { Prisma } from '@hitbox/database';
 import type { OrderWriteRepository } from '../repository/order-write.repository';
 
 /**
@@ -120,12 +120,45 @@ export class OrderLedgerAdapter {
 
     markRefunded(input: {
         orderId: string;
+        orderLineId?: string | null;
         refundedAt: Date;
         refundRequestId?: string;
         actorId?: string | null;
         unitReturned?: boolean;
+        releaseSkuIds?: string[];
     }): Promise<boolean> {
         return this.orders.markRefunded(input);
+    }
+
+    /** Claims part of a line's (and its order's) refundable balance before money moves. */
+    reserveRefund(input: { orderId: string; orderLineId: string | null; amount: string }) {
+        return this.orders.reserveRefund({
+            orderId: input.orderId,
+            orderLineId: input.orderLineId,
+            amount: new Prisma.Decimal(input.amount),
+        });
+    }
+
+    /** Gives a reserved amount back (the money did not move, or the provider failed it). */
+    releaseRefund(input: { orderId: string; orderLineId: string | null; amount: string }): Promise<void> {
+        return this.orders.releaseRefund({
+            orderId: input.orderId,
+            orderLineId: input.orderLineId,
+            amount: new Prisma.Decimal(input.amount),
+        });
+    }
+
+    /** The units of a line, so a refund can say which ones come back. */
+    async findLineUnits(input: { orderId: string; orderLineId: string | null }) {
+        const found = await this.orders.findLineUnits(input);
+        if (!found) return null;
+        return {
+            orderLineId: found.orderLineId,
+            quantity: found.quantity,
+            lineTotal: found.lineTotal.toFixed(2),
+            refundedAmount: found.refundedAmount.toFixed(2),
+            units: found.units,
+        };
     }
 
     async findOrderSummary(orderId: string) {
@@ -141,6 +174,13 @@ export class OrderLedgerAdapter {
             amount: order.amount.toFixed(2),
             refundedAmount: order.refundedAmount.toFixed(2),
             lineCount: order._count.lines,
+            lines: order.lines.map((line) => ({
+                id: line.id,
+                position: line.position,
+                quantity: line.quantity,
+                lineTotal: line.lineTotal.toFixed(2),
+                refundedAmount: line.refundedAmount.toFixed(2),
+            })),
             currency: order.currency,
             gateway: order.gateway,
             // Starts the return window — payments enforces RETURN_WINDOW_DAYS from it.

@@ -105,6 +105,24 @@ export interface PlaceOrderResult {
     expiresAt: Date;
 }
 
+/** What claiming part of a refundable balance came to. */
+export type ReserveRefundResult =
+    | {
+        ok: true;
+        orderLineId: string;
+        /** The line's refunded total after this claim. */
+        lineRefunded: string;
+        lineFullyRefunded: boolean;
+        /** The order's refunded total after this claim. */
+        orderRefunded: string;
+        orderFullyRefunded: boolean;
+    }
+    | {
+        ok: false;
+        /** No such line (or the order has several and none was named). */
+        reason: 'LINE_NOT_FOUND' | 'LINE_BALANCE' | 'ORDER_BALANCE';
+    };
+
 export interface QuoteSaleResult {
     productId: string;
     variantId: string | null;
@@ -964,65 +982,245 @@ export class OrderWriteRepository {
         });
     }
 
+    // ── Refunds, per order line ─────────────────────────────────────────────
+
+    /** The line a refund is about: the named one, or the order's only line. Null if neither applies. */
+    private async resolveLine(
+        tx: Prisma.TransactionClient,
+        orderId: string,
+        orderLineId: string | null,
+    ): Promise<{ id: string } | null> {
+        if (orderLineId) {
+            return tx.orderLine.findFirst({ where: { id: orderLineId, orderId }, select: { id: true } });
+        }
+        const lines = await tx.orderLine.findMany({ where: { orderId }, select: { id: true }, take: 2 });
+        return lines.length === 1 ? lines[0]! : null;
+    }
+
     /**
-     * Refunded — and the unit goes back into stock when it is back with us.
+     * Claims `amount` of the refundable balance of a line, and of its order, in one
+     * transaction, BEFORE any money moves.
      *
-     * Released when the unit **never shipped** (refunded while PAID /
-     * PROCESSING — it never left the warehouse) or when the caller says the
-     * shipped unit **was returned** (`unitReturned`: the refund's return was
-     * received). Releasing means the order lets go of it (`skuId` cleared —
-     * checkout and packing treat any order pointing at a unit as a sale) and
-     * its hold is RELEASED. The released reservation row, and the status
-     * history's `releasedSkuId`, keep the record of which unit it was.
+     * The check and the write are the same statement: each `UPDATE` only matches
+     * while `refundedAmount + amount <= lineTotal` (and `<= Order.amount`), so two
+     * refunds racing for the last of a balance cannot both win, and a refund can
+     * never take a line, or an order, past what was charged. Either update missing
+     * its row rolls both back and reports which limit was hit.
      *
-     * Not released: a shipped unit with no confirmed return (a lost dispute,
-     * a refund without a return) — the item is still with the buyer, so
-     * offering it for sale would sell something that isn't on the shelf.
+     * Pair it with `releaseRefund` if the money then fails to move.
+     */
+    async reserveRefund(input: {
+        orderId: string;
+        orderLineId: string | null;
+        amount: Prisma.Decimal;
+    }): Promise<ReserveRefundResult> {
+        const amount = input.amount.toFixed(2);
+        try {
+            return await this.prisma.$transaction(async (tx) => {
+                const line = await this.resolveLine(tx, input.orderId, input.orderLineId);
+                if (!line) return { ok: false, reason: 'LINE_NOT_FOUND' } as const;
+
+                const lineRows = await tx.$executeRaw`
+                    UPDATE "OrderLine"
+                    SET "refundedAmount" = "refundedAmount" + ${amount}::numeric
+                    WHERE "id" = ${line.id}::uuid
+                      AND "refundedAmount" + ${amount}::numeric <= "lineTotal"`;
+                if (lineRows === 0) throw new RefundBalanceExceeded('LINE_BALANCE');
+
+                const orderRows = await tx.$executeRaw`
+                    UPDATE "Order"
+                    SET "refundedAmount" = "refundedAmount" + ${amount}::numeric, "updatedAt" = now()
+                    WHERE "id" = ${input.orderId}::uuid
+                      AND "refundedAmount" + ${amount}::numeric <= "amount"`;
+                if (orderRows === 0) throw new RefundBalanceExceeded('ORDER_BALANCE');
+
+                const [after, lineAfter] = await Promise.all([
+                    tx.order.findUniqueOrThrow({ where: { id: input.orderId }, select: { amount: true, refundedAmount: true } }),
+                    tx.orderLine.findUniqueOrThrow({ where: { id: line.id }, select: { lineTotal: true, refundedAmount: true } }),
+                ]);
+                return {
+                    ok: true,
+                    orderLineId: line.id,
+                    lineRefunded: lineAfter.refundedAmount.toFixed(2),
+                    lineFullyRefunded: lineAfter.refundedAmount.greaterThanOrEqualTo(lineAfter.lineTotal),
+                    orderRefunded: after.refundedAmount.toFixed(2),
+                    orderFullyRefunded: after.refundedAmount.greaterThanOrEqualTo(after.amount),
+                } as const;
+            });
+        } catch (error) {
+            if (error instanceof RefundBalanceExceeded) return { ok: false, reason: error.reason };
+            throw error;
+        }
+    }
+
+    /**
+     * Gives a reserved amount back: the money did not move (the provider refused),
+     * or the provider later reported the refund FAILED or CANCELED. Never goes
+     * below zero, so a repeated call cannot corrupt the balance.
+     */
+    async releaseRefund(input: {
+        orderId: string;
+        orderLineId: string | null;
+        amount: Prisma.Decimal;
+    }): Promise<void> {
+        const amount = input.amount.toFixed(2);
+        await this.prisma.$transaction(async (tx) => {
+            const line = await this.resolveLine(tx, input.orderId, input.orderLineId);
+            if (line) {
+                await tx.$executeRaw`
+                    UPDATE "OrderLine"
+                    SET "refundedAmount" = GREATEST("refundedAmount" - ${amount}::numeric, 0)
+                    WHERE "id" = ${line.id}::uuid`;
+            }
+            await tx.$executeRaw`
+                UPDATE "Order"
+                SET "refundedAmount" = GREATEST("refundedAmount" - ${amount}::numeric, 0), "updatedAt" = now()
+                WHERE "id" = ${input.orderId}::uuid`;
+        });
+    }
+
+    /**
+     * The units of a line, oldest first, with whether each is claimed and whether
+     * it has already been let go (its hold released by an earlier refund). What a
+     * refund consults to decide which units come back.
+     */
+    async findLineUnits(input: { orderId: string; orderLineId: string | null }): Promise<{
+        orderLineId: string;
+        quantity: number;
+        lineTotal: Prisma.Decimal;
+        refundedAmount: Prisma.Decimal;
+        units: { unitId: string; skuId: string; claimId: string | null; released: boolean }[];
+    } | null> {
+        const resolved = await this.resolveLine(this.prisma as unknown as Prisma.TransactionClient, input.orderId, input.orderLineId);
+        if (!resolved) return null;
+        const line = await this.prisma.orderLine.findUniqueOrThrow({
+            where: { id: resolved.id },
+            select: {
+                id: true, quantity: true, lineTotal: true, refundedAmount: true,
+                units: {
+                    orderBy: { createdAt: 'asc' },
+                    select: { id: true, skuId: true, claimId: true, reservationId: true },
+                },
+            },
+        });
+        const reservationIds = line.units.map((u) => u.reservationId).filter((id): id is string => id !== null);
+        const reservations = reservationIds.length > 0
+            ? await this.prisma.inventoryReservation.findMany({
+                where: { id: { in: reservationIds } },
+                select: { id: true, status: true },
+            })
+            : [];
+        const released = new Set(reservations.filter((r) => r.status === 'RELEASED').map((r) => r.id));
+        return {
+            orderLineId: line.id,
+            quantity: line.quantity,
+            lineTotal: line.lineTotal,
+            refundedAmount: line.refundedAmount,
+            units: line.units.map((u) => ({
+                unitId: u.id,
+                skuId: u.skuId,
+                claimId: u.claimId,
+                released: u.reservationId !== null && released.has(u.reservationId),
+            })),
+        };
+    }
+
+    /**
+     * A refund has been paid. The balances were already moved by `reserveRefund`;
+     * this settles what that means for the order itself.
      *
-     * Whether a released unit is *sellable* is still the unit's own state: a
-     * return with a damaged, missing or tampered tag is quarantined by claims
-     * (`resaleBlocked`) before this runs, and checkout and packing skip it.
+     * - **Status.** The order becomes REFUNDED only once everything it was charged
+     *   has been refunded (`refundedAmount >= amount`). A refund of one line, or of
+     *   part of a line, leaves the order PAID / PROCESSING / SHIPPED / DELIVERED,
+     *   and the buyer sees the refunded amount.
+     * - **Stock.** `releaseSkuIds` names the units that are coming back. They are
+     *   released (the order lets go of them and they can be sold again) when they
+     *   never shipped, or when the caller says they were returned (`unitReturned`).
+     *   Not released: a shipped unit with no confirmed return. Whether a released
+     *   unit is *sellable* is still the unit's own state: a return with a damaged,
+     *   missing or tampered tag is quarantined by claims before this runs.
+     *
+     * With neither `orderLineId` nor `releaseSkuIds` it refunds the WHOLE order, as
+     * a lost dispute does: every line's balance is set to its total and every unit
+     * follows the same release rule.
      */
     async markRefunded(input: {
         orderId: string;
+        orderLineId?: string | null;
         refundedAt: Date;
         refundRequestId?: string;
         actorId?: string | null;
         unitReturned?: boolean;
+        releaseSkuIds?: string[];
     }): Promise<boolean> {
+        const wholeOrder = !input.orderLineId && input.releaseSkuIds === undefined;
         return this.prisma.$transaction(async (tx) => {
             const order = await tx.order.findFirst({
                 where: { id: input.orderId, status: { in: ['PAID', 'PROCESSING', 'SHIPPED', 'DELIVERED'] } },
-                select: { status: true, shippedAt: true, skuId: true },
+                select: { status: true, shippedAt: true, skuId: true, amount: true, refundedAmount: true },
             });
             if (!order) return false;
 
             const neverShipped =
                 (order.status === 'PAID' || order.status === 'PROCESSING') && order.shippedAt === null;
-            const restock = neverShipped || input.unitReturned === true;
-            const updated = await tx.order.updateMany({
-                where: { id: input.orderId, status: order.status },
-                data: {
-                    status: 'REFUNDED',
-                    updatedAt: input.refundedAt,
-                    ...(restock ? { skuId: null } : {}),
-                },
-            });
-            if (updated.count === 0) return false;
-            const metadata = {
-                ...(input.refundRequestId ? { refundRequestId: input.refundRequestId } : {}),
-                ...(restock && order.skuId ? { releasedSkuId: order.skuId } : {}),
-            };
-            await recordStatusChange(tx, {
-                orderId: input.orderId, from: order.status, to: 'REFUNDED', source: 'REFUND',
-                actorId: input.actorId ?? null, at: input.refundedAt,
-                ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
-            });
+            const mayRestock = neverShipped || input.unitReturned === true;
 
-            if (restock) {
-                await tx.inventoryReservation.updateMany({
-                    where: { orderId: input.orderId, status: { in: ['HELD', 'COMMITTED'] } },
-                    data: { status: 'RELEASED' },
+            if (wholeOrder) {
+                // Everything was charged back: every line is refunded in full.
+                await tx.$executeRaw`UPDATE "OrderLine" SET "refundedAmount" = "lineTotal" WHERE "orderId" = ${input.orderId}::uuid`;
+                await tx.$executeRaw`UPDATE "Order" SET "refundedAmount" = "amount" WHERE "id" = ${input.orderId}::uuid`;
+            }
+            const fullyRefunded = wholeOrder || order.refundedAmount.greaterThanOrEqualTo(order.amount);
+
+            let released: string[] = [];
+            if (mayRestock) {
+                if (wholeOrder) {
+                    const holds = await tx.inventoryReservation.findMany({
+                        where: { orderId: input.orderId, status: { in: ['HELD', 'COMMITTED'] } },
+                        select: { skuId: true },
+                    });
+                    released = holds.map((h) => h.skuId);
+                    await tx.inventoryReservation.updateMany({
+                        where: { orderId: input.orderId, status: { in: ['HELD', 'COMMITTED'] } },
+                        data: { status: 'RELEASED' },
+                    });
+                } else if ((input.releaseSkuIds ?? []).length > 0) {
+                    released = input.releaseSkuIds!;
+                    await tx.inventoryReservation.updateMany({
+                        where: { orderId: input.orderId, skuId: { in: released }, status: { in: ['HELD', 'COMMITTED'] } },
+                        data: { status: 'RELEASED' },
+                    });
+                }
+            }
+
+            // A single-unit order records its unit on the order itself, and checkout and
+            // packing treat any order pointing at a unit as a sale: let go of it.
+            const clearsSku = order.skuId !== null && released.includes(order.skuId);
+            const metadata: Record<string, string> = {
+                ...(input.refundRequestId ? { refundRequestId: input.refundRequestId } : {}),
+                ...(released.length === 1 ? { releasedSkuId: released[0]! } : {}),
+                ...(released.length > 1 ? { releasedSkuIds: released.join(',') } : {}),
+            };
+
+            if (fullyRefunded) {
+                const updated = await tx.order.updateMany({
+                    where: { id: input.orderId, status: order.status },
+                    data: {
+                        status: 'REFUNDED',
+                        updatedAt: input.refundedAt,
+                        ...(clearsSku ? { skuId: null } : {}),
+                    },
+                });
+                if (updated.count === 0) return false;
+                await recordStatusChange(tx, {
+                    orderId: input.orderId, from: order.status, to: 'REFUNDED', source: 'REFUND',
+                    actorId: input.actorId ?? null, at: input.refundedAt,
+                    ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+                });
+            } else if (clearsSku) {
+                await tx.order.updateMany({
+                    where: { id: input.orderId },
+                    data: { skuId: null, updatedAt: input.refundedAt },
                 });
             }
             return true;
@@ -1234,6 +1432,10 @@ export class OrderWriteRepository {
                 deliveredAt: true,
                 drop: { select: { collectionId: true, artistId: true } },
                 _count: { select: { lines: true } },
+                lines: {
+                    orderBy: { position: 'asc' },
+                    select: { id: true, position: true, quantity: true, lineTotal: true, refundedAmount: true },
+                },
             },
         });
     }
@@ -1464,6 +1666,13 @@ export class OrderWriteRepository {
                 },
             });
         }
+    }
+}
+
+/** Thrown inside reserveRefund's transaction to roll back when a balance would be exceeded. */
+class RefundBalanceExceeded extends Error {
+    constructor(readonly reason: 'LINE_BALANCE' | 'ORDER_BALANCE') {
+        super(reason);
     }
 }
 

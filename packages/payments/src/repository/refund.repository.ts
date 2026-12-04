@@ -26,6 +26,23 @@ export class RefundRepository {
         });
     }
 
+    /**
+     * A refund in flight for this line. One line has at most one open refund at a
+     * time, but different lines of an order can each have their own. With no line
+     * (`null`) any open refund on the order counts; a refund that predates order
+     * lines (no line recorded) blocks every line.
+     */
+    findOpenForLine(orderId: string, orderLineId: string | null): Promise<RefundRequest | null> {
+        return this.prisma.refundRequest.findFirst({
+            where: {
+                orderId,
+                status: { in: ['REQUESTED', 'AWAITING_RETURN', 'APPROVED'] },
+                ...(orderLineId ? { OR: [{ orderLineId }, { orderLineId: null }] } : {}),
+            },
+            orderBy: { createdAt: 'desc' },
+        });
+    }
+
     findByGatewayRefundId(gatewayRefundId: string): Promise<RefundRequest | null> {
         return this.prisma.refundRequest.findFirst({ where: { gatewayRefundId } });
     }

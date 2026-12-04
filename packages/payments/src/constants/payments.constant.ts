@@ -9,6 +9,14 @@ export const PAYMENTS_ERROR_CODES = {
     OUT_OF_STOCK: 'PAYMENTS_OUT_OF_STOCK',
     /** More than one line or unit was sent while multi-item checkout is switched off. */
     MULTI_ITEM_DISABLED: 'PAYMENTS_MULTI_ITEM_DISABLED',
+    /** The order has several lines and the refund did not say which one. */
+    ORDER_LINE_REQUIRED: 'PAYMENTS_ORDER_LINE_REQUIRED',
+    /** The named line is not on this order. */
+    ORDER_LINE_NOT_FOUND: 'PAYMENTS_ORDER_LINE_NOT_FOUND',
+    /** The refund names more units than the line has. */
+    REFUND_QUANTITY_INVALID: 'PAYMENTS_REFUND_QUANTITY_INVALID',
+    /** The refund amount is zero, or nothing is left to refund on the line. */
+    REFUND_AMOUNT_INVALID: 'PAYMENTS_REFUND_AMOUNT_INVALID',
     /** No price is configured for the buyer's market. */
     NO_PRICE: 'PAYMENTS_NO_PRICE',
     /** Resuming payment on an order that is not awaiting payment. */
