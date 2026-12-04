@@ -210,9 +210,40 @@ export class OrderLedgerAdapter {
 export class OrderRevenueAdapter {
     constructor(private readonly orders: OrderWriteRepository) { }
 
+    /**
+     * What one sold unit earned: the line's unit price (tax included, shipping
+     * not), at its own drop's cost, for the artist and collection of ITS drop.
+     * An order from before unit rows existed falls back to the whole order.
+     */
     async findAccruableOrderForSku(skuId: string) {
+        const unit = await this.orders.findAccruableUnitForSku(skuId);
+        if (unit) return this.toUnitSnapshot(unit);
         const order = await this.orders.findAccruableOrderForSku(skuId);
         return order ? this.toSnapshot(order) : null;
+    }
+
+    private toUnitSnapshot(unit: NonNullable<Awaited<ReturnType<OrderWriteRepository['findAccruableUnitForSku']>>>) {
+        const line = unit.orderLine;
+        const order = line.order;
+        const prices = line.drop.dropPrices;
+        const row =
+            prices.find((p) => p.marketId === order.marketId && p.variantId === line.variantId) ??
+            prices.find((p) => p.marketId === order.marketId) ??
+            null;
+        return {
+            orderId: order.id,
+            status: order.status,
+            buyerId: order.buyerId,
+            organizationId: order.organizationId,
+            productId: line.productId,
+            collectionId: line.drop.collectionId,
+            artistId: line.drop.artistId,
+            marketId: order.marketId,
+            grossRevenue: line.unitPrice.toFixed(2),
+            costOfGoods: row?.costOfGoods ? row.costOfGoods.toFixed(2) : null,
+            currency: order.currency,
+            quantity: 1,
+        };
     }
 
     async findOrderRevenue(orderId: string) {

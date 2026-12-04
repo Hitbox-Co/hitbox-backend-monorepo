@@ -145,7 +145,7 @@ that a failure leaves the least-bad state:
 | 3 | **Claim revoked**, tag quarantined (`IClaimRevocation`). A damaged tag is quarantined even if the unit was never claimed | Logged loudly, left for an operator, and the unit is **not** released in step 4 |
 | 4 | `Order` → `REFUNDED`; the unit goes **back into stock** if it never shipped or the return was received (`unitReturned`) | — |
 | 5 | `FinanceLedgerEntry`: `REFUND`, keyed on the refund id | — |
-| 6 | **Royalty reversed** (`IRoyaltyReversal`) | Logged loudly, left for an operator |
+| 6 | **Royalty reversed** (`IRoyaltyReversal`): the whole order's when it is fully refunded or a dispute is lost; for a refund that takes some units back, only the royalty accrued against those units (`skuIds`) | Logged loudly, left for an operator |
 
 The tag step comes before the order step so a damaged unit is quarantined
 before it's released, and is never on sale in between. A lost dispute marks the

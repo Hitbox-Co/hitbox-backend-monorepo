@@ -16,6 +16,11 @@ import { lockSku } from './sku-lock';
  * from the placeholder to the scanned unit and confirms it, in one
  * transaction. The placeholder goes straight back into stock.
  *
+ * An order can hold several lines and several units. Packing is per UNIT
+ * (`OrderLineUnit`): each is matched to a scanned item on its own, and the
+ * order is `unitAssignedAt` (and PROCESSING, ready to ship) only when every one
+ * of its live units is.
+ *
  * Reaches `Sku` directly, the same documented shortcut `placeOrder` already
  * takes: availability is defined in terms of orders and reservations, which
  * this module owns.
@@ -35,14 +40,37 @@ const fulfilmentSelect = {
     drop: { select: { groupCode: true, name: true } },
     variant: { select: { label: true, variantCode: true } },
     sku: { select: { id: true, skuCode: true, serialNumber: true, tagId: true, variantId: true } },
+    // Every live hold. A unit whose hold is not here was released (refunded and returned).
     inventoryReservations: {
         where: { status: 'COMMITTED' },
-        orderBy: { createdAt: 'desc' },
-        take: 1,
+        orderBy: { createdAt: 'asc' },
         select: {
             id: true,
             skuId: true,
             sku: { select: { id: true, skuCode: true, serialNumber: true, tagId: true, variantId: true } },
+        },
+    },
+    lines: {
+        orderBy: { position: 'asc' },
+        select: {
+            id: true,
+            position: true,
+            productId: true,
+            variantId: true,
+            quantity: true,
+            drop: { select: { groupCode: true, name: true } },
+            variant: { select: { label: true, variantCode: true } },
+            units: {
+                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+                select: {
+                    id: true,
+                    skuId: true,
+                    reservationId: true,
+                    unitAssignedAt: true,
+                    unitAssignedById: true,
+                    sku: { select: { id: true, skuCode: true, serialNumber: true, tagId: true, variantId: true } },
+                },
+            },
         },
     },
 } satisfies Prisma.OrderSelect;
@@ -90,7 +118,7 @@ const freeWhere = (now: Date): Prisma.SkuWhereInput => ({
     inventoryReservations: { none: liveHold(now) },
 });
 
-/** Orders waiting for a packer: paid, holding stock, no confirmed unit yet. */
+/** Orders waiting for a packer: paid, holding stock, with a unit still to confirm. */
 const waitingWhere = (organizationIds: string[] | null): Prisma.OrderWhereInput => ({
     status: { in: [...UNIT_ASSIGNABLE_STATUSES] },
     unitAssignedAt: null,
@@ -127,6 +155,28 @@ export class OrderFulfilmentRepository {
         skuId: string,
         now: Date,
     ): Promise<{ reason: 'SOLD' | 'HELD'; orderId: string | null; orderPublicCode: string | null; orderStatus: string | null } | null> {
+        // A unit of a multi-unit order is on the order only through its unit row.
+        const soldUnit = await this.prisma.orderLineUnit.findFirst({
+            where: {
+                skuId,
+                orderLine: { order: { status: { in: ['PAID', 'PROCESSING', 'SHIPPED', 'DELIVERED'] } } },
+            },
+            orderBy: { createdAt: 'desc' },
+            select: { reservationId: true, orderLine: { select: { order: { select: { id: true, publicCode: true, status: true } } } } },
+        });
+        if (soldUnit) {
+            const hold = soldUnit.reservationId
+                ? await this.prisma.inventoryReservation.findFirst({
+                    where: { id: soldUnit.reservationId, status: 'COMMITTED' },
+                    select: { id: true },
+                })
+                : null;
+            // A released unit row (refunded, returned to stock) is history, not a sale.
+            if (hold) {
+                const order = soldUnit.orderLine.order;
+                return { reason: 'SOLD', orderId: order.id, orderPublicCode: order.publicCode, orderStatus: order.status };
+            }
+        }
         const sold = await this.prisma.order.findFirst({
             where: { skuId },
             orderBy: { placedAt: 'desc' },
@@ -221,8 +271,17 @@ export class OrderFulfilmentRepository {
     ): Promise<{ total: number; items: FulfilmentOrderRow[] }> {
         const where: Prisma.OrderWhereInput = {
             ...waitingWhere(organizationIds),
-            ...(query.productId ? { productId: query.productId } : {}),
-            ...(query.variantId ? { variantId: query.variantId } : {}),
+            // An order is wanted for a drop or variant when any of its lines is.
+            ...(query.productId || query.variantId
+                ? {
+                    lines: {
+                        some: {
+                            ...(query.productId ? { productId: query.productId } : {}),
+                            ...(query.variantId ? { variantId: query.variantId } : {}),
+                        },
+                    },
+                }
+                : {}),
         };
         const [total, items] = await Promise.all([
             this.prisma.order.count({ where }),
@@ -247,8 +306,13 @@ export class OrderFulfilmentRepository {
         return this.prisma.order.findFirst({
             where: {
                 ...waitingWhere(input.organizationIds),
-                productId: input.productId,
-                variantId: input.variantId,
+                lines: {
+                    some: {
+                        productId: input.productId,
+                        variantId: input.variantId,
+                        units: { some: { unitAssignedAt: null } },
+                    },
+                },
             },
             select: { id: true },
             orderBy: { placedAt: 'asc' },
@@ -256,31 +320,34 @@ export class OrderFulfilmentRepository {
     }
 
     /**
-     * Moves the order's hold onto `toSkuId` and confirms it — one transaction.
+     * Moves one unit's hold onto `toSkuId` and confirms it, in one transaction.
      *
      *  1. `toSkuId` must be free by the same rule checkout uses: on no order,
-     *     held by no live reservation. Checked inside the transaction.
-     *  2. The order's reservation is moved from the placeholder to the scanned
-     *     unit (guarded on its current unit, so a concurrent swap fails).
-     *  3. The order gets the scanned unit and the confirmation stamp, and moves
-     *     PAID → PROCESSING (guarded on the status and unit we read).
-     *  4. Verify: exactly one live hold and one order now point at the scanned
-     *     unit. Two packers who scanned the same shirt both pass step 1; one of
-     *     them fails here and its whole transaction rolls back.
+     *     held by no live reservation. Checked inside the transaction, under the lock.
+     *  2. The unit's reservation is moved from the placeholder to the scanned
+     *     item (guarded on its current sku, so a concurrent swap fails), and the
+     *     unit row follows it.
+     *  3. The unit is stamped as assigned. When it was the order's first unit,
+     *     `Order.skuId` (the single-item mirror) follows.
+     *  4. When no live unit of the order is left to scan, the order gets its own
+     *     `unitAssignedAt` and moves PAID -> PROCESSING (guarded on the status we
+     *     read). Until then it stays PAID and cannot be shipped.
+     *  5. Verify exactly one live hold is on the scanned item. Two packers who
+     *     scanned the same shirt both pass step 1; one fails under the lock.
      *
-     * The placeholder needs no write: with no reservation and no order on it,
-     * it is available again by definition.
+     * The placeholder needs no write: with no reservation on it, it is available
+     * again by definition.
      */
     async assign(input: {
         orderId: string;
+        unitId: string;
         reservationId: string;
         fromSkuId: string;
         toSkuId: string;
         expectedStatus: string;
-        expectedOrderSkuId: string | null;
         actorId: string;
         now: Date;
-    }): Promise<{ statusChanged: boolean }> {
+    }): Promise<{ statusChanged: boolean; allAssigned: boolean }> {
         const conflict = () =>
             AppError.conflict(
                 'This order or this unit changed while you were scanning (another packer?). Reload and scan again.',
@@ -312,39 +379,71 @@ export class OrderFulfilmentRepository {
                         data: { skuId: input.toSkuId },
                     });
                     if (moved.count === 0) throw conflict();
-                }
 
-                const statusChanged = input.expectedStatus === 'PAID';
-                const updated = await tx.order.updateMany({
-                    where: {
-                        id: input.orderId,
-                        status: input.expectedStatus as never,
-                        skuId: input.expectedOrderSkuId,
-                    },
-                    data: {
-                        skuId: input.toSkuId,
-                        unitAssignedAt: input.now,
-                        unitAssignedById: input.actorId,
-                        ...(statusChanged ? { status: 'PROCESSING' } : {}),
-                        updatedAt: input.now,
-                    },
-                });
-                if (updated.count === 0) throw conflict();
-                if (statusChanged) {
-                    await recordStatusChange(tx, {
-                        orderId: input.orderId, from: 'PAID', to: 'PROCESSING', source: 'PACKING',
-                        actorId: input.actorId, reason: 'Unit scanned and assigned at packing',
-                        metadata: { skuId: input.toSkuId }, at: input.now,
+                    const followed = await tx.orderLineUnit.updateMany({
+                        where: { id: input.unitId, skuId: input.fromSkuId },
+                        data: { skuId: input.toSkuId },
+                    });
+                    if (followed.count === 0) throw conflict();
+                    // The single-item mirror on the order follows its first unit.
+                    await tx.order.updateMany({
+                        where: { id: input.orderId, skuId: input.fromSkuId },
+                        data: { skuId: input.toSkuId, updatedAt: input.now },
                     });
                 }
 
-                const [holds, orders] = await Promise.all([
-                    tx.inventoryReservation.count({ where: { skuId: input.toSkuId, ...liveHold(input.now) } }),
-                    tx.order.count({ where: { skuId: input.toSkuId } }),
-                ]);
-                if (holds !== 1 || orders !== 1) throw conflict();
+                const stamped = await tx.orderLineUnit.updateMany({
+                    where: { id: input.unitId, skuId: input.toSkuId },
+                    data: { unitAssignedAt: input.now, unitAssignedById: input.actorId },
+                });
+                if (stamped.count === 0) throw conflict();
 
-                return { statusChanged };
+                // Is anything left to scan? Only units whose hold is live count: a unit
+                // refunded and returned to stock is no longer part of the parcel.
+                const live = await tx.inventoryReservation.findMany({
+                    where: { orderId: input.orderId, status: 'COMMITTED' },
+                    select: { id: true },
+                });
+                const open = await tx.orderLineUnit.count({
+                    where: {
+                        orderLine: { orderId: input.orderId },
+                        reservationId: { in: live.map((r) => r.id) },
+                        unitAssignedAt: null,
+                    },
+                });
+                const allAssigned = open === 0;
+
+                const statusChanged = allAssigned && input.expectedStatus === 'PAID';
+                if (allAssigned) {
+                    const updated = await tx.order.updateMany({
+                        where: { id: input.orderId, status: input.expectedStatus as never },
+                        data: {
+                            unitAssignedAt: input.now,
+                            unitAssignedById: input.actorId,
+                            ...(statusChanged ? { status: 'PROCESSING' } : {}),
+                            updatedAt: input.now,
+                        },
+                    });
+                    if (updated.count === 0) throw conflict();
+                    if (statusChanged) {
+                        await recordStatusChange(tx, {
+                            orderId: input.orderId, from: 'PAID', to: 'PROCESSING', source: 'PACKING',
+                            actorId: input.actorId, reason: 'Every unit scanned and assigned at packing',
+                            metadata: { skuId: input.toSkuId, unitId: input.unitId }, at: input.now,
+                        });
+                    }
+                } else {
+                    // Not complete yet, but the order must still be in the state we read.
+                    const still = await tx.order.count({ where: { id: input.orderId, status: input.expectedStatus as never } });
+                    if (still !== 1) throw conflict();
+                }
+
+                const holds = await tx.inventoryReservation.count({
+                    where: { skuId: input.toSkuId, ...liveHold(input.now) },
+                });
+                if (holds !== 1) throw conflict();
+
+                return { statusChanged, allAssigned };
             },
             // Same figures as placeOrder / minting: remote round trips add up.
             { maxWait: 10_000, timeout: 20_000 },

@@ -473,12 +473,13 @@ export class DashboardRepository {
                    count(DISTINCT ir.id) FILTER (WHERE ir.status = 'HELD')       AS reserved,
                    count(DISTINCT ir.id) FILTER (WHERE ir.status = 'COMMITTED')  AS committed,
                    count(DISTINCT s.id)  FILTER (WHERE s."claimedStatus" = 'CLAIMED') AS claimed,
-                   count(DISTINCT o.id)  FILTER (WHERE o."skuId" IS NOT NULL
-                        AND o.status IN ('PAID','PROCESSING','SHIPPED','DELIVERED'))  AS sold
+                   count(DISTINCT olu.id) FILTER (WHERE o.status IN ('PAID','PROCESSING','SHIPPED','DELIVERED')) AS sold
             FROM "Drop" p
             LEFT JOIN "Sku" s  ON s."productId" = p.id
             LEFT JOIN "InventoryReservation" ir ON ir."skuId" = s.id
-            LEFT JOIN "Order" o ON o."productId" = p.id
+            LEFT JOIN "OrderLine" ol ON ol."productId" = p.id
+            LEFT JOIN "OrderLineUnit" olu ON olu."orderLineId" = ol.id
+            LEFT JOIN "Order" o ON o.id = ol."orderId"
             WHERE p."archivedAt" IS NULL
               ${orgIds === null ? Prisma.empty : Prisma.sql`AND p."organizationId" = ANY(${orgIds}::uuid[])`}
             GROUP BY p.id, p.name, p."totalSupply"

@@ -932,11 +932,13 @@ export class RefundService {
             description: `Refund: ${refund.reason}`,
         });
 
-        // 6. The artist's royalty. It is accrued once per order, so it can only be taken
-        //    back whole: when the order has been refunded in full. A refund of one line
-        //    or part of a price leaves it alone (royalty per line comes with per-line
-        //    accrual), and says so in the log rather than quietly.
-        if (!reserved || reserved.orderFullyRefunded) {
+        // 6. The artist's royalty. It is accrued per unit, when the buyer taps the tag, so
+        //    it is taken back the same way: the whole order's when it has been refunded
+        //    in full, otherwise only the units this refund takes back. A goodwill refund
+        //    of part of the price takes back no unit, so it leaves the royalty alone,
+        //    and the log says so rather than quietly.
+        const takenBack = units.map((unit) => unit.skuId);
+        if (!reserved || reserved.orderFullyRefunded || takenBack.length > 0) {
             try {
                 await this.deps.royalties.reverseForOrder({
                     orderId: refund.orderId,
@@ -945,6 +947,7 @@ export class RefundService {
                     actorId: access.userId,
                     refundRequestId: refund.id,
                     correlationId,
+                    ...(reserved && !reserved.orderFullyRefunded ? { skuIds: takenBack } : {}),
                 });
             } catch (error) {
                 this.deps.logger.error(
@@ -955,7 +958,7 @@ export class RefundService {
         } else {
             this.deps.logger.info(
                 { refundRequestId: id, orderId: refund.orderId, orderLineId: reserved.orderLineId },
-                'partial refund: the order is not fully refunded, so its royalty was not reversed',
+                'partial refund took back no unit, so no royalty was reversed',
             );
         }
 

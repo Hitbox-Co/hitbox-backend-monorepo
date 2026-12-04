@@ -6,10 +6,12 @@ import type { ResolvedPeriod } from '../domain/period';
  * Per-artist reporting queries, behind `ArtistInsightsAdapter`.
  *
  * Same rules as DashboardRepository: read-only, aggregated in SQL. An
- * artist's sales are the orders on drops whose `artistId` is theirs; "sold"
- * is the dashboard's definition everywhere — PAID, PROCESSING, SHIPPED,
- * DELIVERED — so a cancelled or refunded order never counts. Revenue is
- * recognised on `paidAt`.
+ * artist's sales are the ORDER LINES on drops whose `artistId` is theirs (an
+ * order can hold lines from several drops, so the order's own columns say
+ * nothing about one artist); "sold" is the dashboard's definition everywhere
+ * — PAID, PROCESSING, SHIPPED, DELIVERED — so a cancelled or refunded order
+ * never counts. Revenue is a line's `lineTotal`, recognised on the order's
+ * `paidAt`; `orders` counts distinct orders, `units` sums line quantities.
  */
 
 const SOLD = Prisma.sql`('PAID','PROCESSING','SHIPPED','DELIVERED')`;
@@ -29,14 +31,15 @@ export class ArtistInsightsRepository {
             p_orders: Num; p_units: Num; p_amount: Dec;
         }[]>(Prisma.sql`
             SELECT o.currency AS currency,
-                   count(*)                                             AS orders,
-                   COALESCE(sum(o.quantity), 0)                         AS units,
-                   COALESCE(sum(o.amount), 0)                           AS amount,
-                   count(*) FILTER (WHERE ${inWindow})                  AS p_orders,
-                   COALESCE(sum(o.quantity) FILTER (WHERE ${inWindow}), 0) AS p_units,
-                   COALESCE(sum(o.amount) FILTER (WHERE ${inWindow}), 0)   AS p_amount
-            FROM "Order" o
-            JOIN "Drop" d ON d.id = o."productId"
+                   count(DISTINCT o.id)                                 AS orders,
+                   COALESCE(sum(ol.quantity), 0)                        AS units,
+                   COALESCE(sum(ol."lineTotal"), 0)                     AS amount,
+                   count(DISTINCT o.id) FILTER (WHERE ${inWindow})      AS p_orders,
+                   COALESCE(sum(ol.quantity) FILTER (WHERE ${inWindow}), 0) AS p_units,
+                   COALESCE(sum(ol."lineTotal") FILTER (WHERE ${inWindow}), 0) AS p_amount
+            FROM "OrderLine" ol
+            JOIN "Order" o ON o.id = ol."orderId"
+            JOIN "Drop" d ON d.id = ol."productId"
             WHERE d."artistId" = ${artistId}::uuid
               AND o.status IN ${SOLD}
               AND o."archivedAt" IS NULL
@@ -48,9 +51,10 @@ export class ArtistInsightsRepository {
     salesTrend(artistId: string, period: ResolvedPeriod) {
         return this.prisma.$queryRaw<{ bucket: Date; value: Num }[]>(Prisma.sql`
             SELECT date_trunc(${period.granularity}, o."paidAt") AS bucket,
-                   COALESCE(sum(o.quantity), 0)                  AS value
-            FROM "Order" o
-            JOIN "Drop" d ON d.id = o."productId"
+                   COALESCE(sum(ol.quantity), 0)                 AS value
+            FROM "OrderLine" ol
+            JOIN "Order" o ON o.id = ol."orderId"
+            JOIN "Drop" d ON d.id = ol."productId"
             WHERE d."artistId" = ${artistId}::uuid
               AND o.status IN ${SOLD}
               AND o."archivedAt" IS NULL
@@ -125,9 +129,10 @@ export class ArtistInsightsRepository {
             id: string; publicCode: string | null; name: string; status: string; orders: Num; units: Num;
         }[]>(Prisma.sql`
             SELECT d.id, d."publicCode" AS "publicCode", d.name, d.status::text AS status,
-                   count(o.id) AS orders, COALESCE(sum(o.quantity), 0) AS units
+                   count(DISTINCT o.id) AS orders, COALESCE(sum(ol.quantity), 0) AS units
             FROM "Drop" d
-            JOIN "Order" o ON o."productId" = d.id
+            JOIN "OrderLine" ol ON ol."productId" = d.id
+            JOIN "Order" o ON o.id = ol."orderId"
                           AND o.status IN ${SOLD}
                           AND o."archivedAt" IS NULL
             WHERE d."artistId" = ${artistId}::uuid
@@ -141,21 +146,23 @@ export class ArtistInsightsRepository {
     revenueByDrop(dropIds: string[]) {
         if (dropIds.length === 0) return Promise.resolve([]);
         return this.prisma.$queryRaw<{ dropId: string; currency: Currency; amount: Dec }[]>(Prisma.sql`
-            SELECT o."productId" AS "dropId", o.currency AS currency, COALESCE(sum(o.amount), 0) AS amount
-            FROM "Order" o
-            WHERE o."productId" = ANY(${dropIds}::uuid[])
+            SELECT ol."productId" AS "dropId", o.currency AS currency, COALESCE(sum(ol."lineTotal"), 0) AS amount
+            FROM "OrderLine" ol
+            JOIN "Order" o ON o.id = ol."orderId"
+            WHERE ol."productId" = ANY(${dropIds}::uuid[])
               AND o.status IN ${SOLD}
               AND o."archivedAt" IS NULL
-            GROUP BY o."productId", o.currency
+            GROUP BY ol."productId", o.currency
         `);
     }
 
     /** Artists by units sold, all time. Archived artists are left out. */
     topArtists(limit: number, organizationId?: string) {
         return this.prisma.$queryRaw<{ artistId: string; orders: Num; units: Num }[]>(Prisma.sql`
-            SELECT d."artistId" AS "artistId", count(o.id) AS orders, COALESCE(sum(o.quantity), 0) AS units
-            FROM "Order" o
-            JOIN "Drop" d   ON d.id = o."productId"
+            SELECT d."artistId" AS "artistId", count(DISTINCT o.id) AS orders, COALESCE(sum(ol.quantity), 0) AS units
+            FROM "OrderLine" ol
+            JOIN "Order" o  ON o.id = ol."orderId"
+            JOIN "Drop" d   ON d.id = ol."productId"
             JOIN "Artist" a ON a.id = d."artistId"
             WHERE o.status IN ${SOLD}
               AND o."archivedAt" IS NULL
@@ -170,9 +177,10 @@ export class ArtistInsightsRepository {
     revenueByArtist(artistIds: string[]) {
         if (artistIds.length === 0) return Promise.resolve([]);
         return this.prisma.$queryRaw<{ artistId: string; currency: Currency; amount: Dec }[]>(Prisma.sql`
-            SELECT d."artistId" AS "artistId", o.currency AS currency, COALESCE(sum(o.amount), 0) AS amount
-            FROM "Order" o
-            JOIN "Drop" d ON d.id = o."productId"
+            SELECT d."artistId" AS "artistId", o.currency AS currency, COALESCE(sum(ol."lineTotal"), 0) AS amount
+            FROM "OrderLine" ol
+            JOIN "Order" o ON o.id = ol."orderId"
+            JOIN "Drop" d ON d.id = ol."productId"
             WHERE d."artistId" = ANY(${artistIds}::uuid[])
               AND o.status IN ${SOLD}
               AND o."archivedAt" IS NULL

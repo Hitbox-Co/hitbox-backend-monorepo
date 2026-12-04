@@ -24,10 +24,18 @@ const exactlyOne = (value: { tagId?: unknown; skuCode?: unknown; serialNumber?: 
 
 const booleanish = z.union([z.boolean(), z.enum(['true', 'false']).transform((v) => v === 'true')]);
 
-/** POST /admin/orders/:orderId/unit */
+/**
+ * POST /admin/orders/:orderId/unit  (and /units)
+ *
+ * An order can hold several units. Without `unitId` the scan goes to the first
+ * unit still waiting that the scanned item fits (same drop and variant); with it,
+ * to that unit of the order.
+ */
 export const assignUnitSchema = z
     .object({
         ...scanFields,
+        /** The order's unit (`OrderFulfilment.lines[].units[].unitId`) this scan is for. */
+        unitId: z.string().uuid().optional(),
         /**
          * The order already has a confirmed unit and this scan should replace
          * it (wrong shirt packed, damage found). Without it a second scan is
@@ -67,6 +75,8 @@ export type FulfilmentQueueQuery = z.infer<typeof fulfilmentQueueQuerySchema>;
 export const unitCandidatesQuerySchema = z.object({
     /** A serial number (`214`) or a fragment of the printed code. */
     search: z.string().trim().min(1).max(64).optional(),
+    /** The unit to list candidates for. Default: the first unit still waiting. */
+    unitId: z.string().uuid().optional(),
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(ORDERS_MAX_LIMIT).default(ORDERS_DEFAULT_LIMIT),
 });
@@ -92,6 +102,30 @@ export interface FulfilmentUnit {
     variantId: string | null;
 }
 
+/** One physical unit of an order line, as the packing screen shows it. */
+export interface FulfilmentLineUnit {
+    unitId: string;
+    /** ASSIGNED: a packer scanned an item for it. PROVISIONAL: stock is held but nothing scanned yet. */
+    state: 'ASSIGNED' | 'PROVISIONAL';
+    unit: FulfilmentUnit;
+    assignedAt: string | null;
+    assignedById: string | null;
+}
+
+/** One line of the order and the units it is made of. */
+export interface FulfilmentLine {
+    lineId: string;
+    position: number;
+    productId: string;
+    productCode: string;
+    productName: string;
+    variantId: string | null;
+    variantLabel: string | null;
+    variantCode: string | null;
+    quantity: number;
+    units: FulfilmentLineUnit[];
+}
+
 /** An order's fulfilment state — the packing screen. */
 export interface OrderFulfilment {
     orderId: string;
@@ -111,10 +145,16 @@ export interface OrderFulfilment {
      * `NONE`        — nothing held (unpaid, cancelled, or the hold lapsed).
      */
     unitState: 'ASSIGNED' | 'PROVISIONAL' | 'NONE';
+    /** The first unit (the only one, for a single-item order). */
     unit: FulfilmentUnit | null;
     unitAssignedAt: string | null;
     unitAssignedById: string | null;
-    /** True when the order can move to SHIPPED. */
+    /** True when the order can move to SHIPPED: every unit is assigned and the order is PROCESSING. */
     readyToShip: boolean;
+    /** Units to pack in all, and how many have been scanned. The order is ready when they are equal. */
+    unitsTotal: number;
+    unitsAssigned: number;
+    /** Every line with its units, to scan one by one. */
+    lines: FulfilmentLine[];
     placedAt: string;
 }

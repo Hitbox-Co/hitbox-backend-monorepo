@@ -92,6 +92,8 @@ export interface IRoyaltyReversal {
         refundRequestId?: string | null;
         disputeCaseId?: string | null;
         correlationId?: string;
+        /** Only the royalty accrued against these units. Omit for the whole order. */
+        skuIds?: string[];
     }): Promise<{
         reversedEntryIds: string[];
         clawbackEntryIds: string[];

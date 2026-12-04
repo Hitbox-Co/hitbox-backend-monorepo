@@ -770,7 +770,7 @@ equals the order total. A mismatch parks the payment for review and marks nothin
   checkout. `payment.failureReason` on a `CANCELLED` order explains why.
 - **Resume does not extend the hold.** `reservationExpiresAt` stays the
   original time.
-- **Several items per order is built but switched off** (`MULTI_ITEM_CHECKOUT_ENABLED`). A multi-item order cannot yet be packed, shipped or claimed unit by unit, and has no per-line tax, shipping or refund; see [../orders/multi-item-orders.md](../orders/multi-item-orders.md).
+- **Several items per order is built but switched off** (`MULTI_ITEM_CHECKOUT_ENABLED`). The backend packs, ships, claims and refunds such an order unit by unit and line by line; the switch is turned on only once the database migrations are applied. See [../orders/multi-item-orders.md](../orders/multi-item-orders.md).
 - **A basket is one brand and one market.** Items from different brands are refused (`ORDERS_MIXED_ORGANIZATIONS`).
 - **A quote is a snapshot.** It does not hold a piece or lock the price or tax
   rate. The charge is whatever the price is at checkout; re-quote if the sheet

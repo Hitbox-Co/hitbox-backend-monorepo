@@ -274,19 +274,22 @@ export function createOrdersModule(deps: OrdersModuleDeps): OrdersModule {
                 deps.guard.requirePermission(ORDER_WRITE_CAPABILITY),
                 fulfilment.assignByScan,
             );
+            // `/unit` is the single-item path and keeps working; `/units` is the same
+            // handlers under the name that fits an order with several units. A scan
+            // may name the unit it is for (`unitId`), else it goes to the first waiting.
             router.get(
-                '/:orderId/unit',
+                ['/:orderId/unit', '/:orderId/units'],
                 deps.guard.requirePermission(ORDER_READ_CAPABILITY),
                 fulfilment.get,
             );
             // What the packer may scan for this order — only units a scan accepts.
             router.get(
-                '/:orderId/unit/candidates',
+                ['/:orderId/unit/candidates', '/:orderId/units/candidates'],
                 deps.guard.requirePermission(ORDER_READ_CAPABILITY),
                 fulfilment.candidates,
             );
             router.post(
-                '/:orderId/unit',
+                ['/:orderId/unit', '/:orderId/units'],
                 deps.guard.requirePermission(ORDER_WRITE_CAPABILITY),
                 fulfilment.assign,
             );

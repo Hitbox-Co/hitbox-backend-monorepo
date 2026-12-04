@@ -3,13 +3,12 @@
 One order can hold several lines, and one payment pays for all of them. This is
 the design, what is built, what is switched off, and how to roll it out.
 
-> **Status.** Phases 1 to 3 are built: schema, checkout, stock holds, Stripe, cart, per-line tax and
+> **Status.** Phases 1 to 4 are built: schema, checkout, stock holds, Stripe, cart, per-line tax and
 > shipping frozen at checkout, warehouses and shipping rates (with a staff API), invoices built from the
-> frozen lines, **and line-level refunds with atomic balances and Stripe sync**. Multi-item checkout is
-> **off by default** (`MULTI_ITEM_CHECKOUT_ENABLED=false`) because packing, shipping and the NFC claim
-> still work one unit per order. Per-unit fulfilment, claims, royalties and dashboards (phase 4) and the
-> mobile app (phase 5) are **not built yet**. Do not switch the flag on before phase 4 is deployed, or a
-> multi-unit order can be paid for and not shipped.
+> frozen lines, line-level refunds with atomic balances and Stripe sync, **and per-unit packing, NFC claim,
+> royalty and dashboard reporting**. Multi-item checkout is still **off by default**
+> (`MULTI_ITEM_CHECKOUT_ENABLED=false`): turn it on only after the three migrations are applied and this
+> backend is deployed. The mobile app (phase 5) is **not built yet**.
 
 ---
 
@@ -204,7 +203,9 @@ for the last of a balance cannot both be paid.
 5. Update the order: it becomes `REFUNDED` **only when everything charged has been refunded**; otherwise it
    keeps its status and shows the refunded amount. The units that came back are released to stock.
 6. Book the refund in the finance ledger, for this refund's own amount.
-7. Reverse the artist's royalty, **only when the order is now fully refunded** (see limits).
+7. Reverse the artist's royalty: the whole order's when it is now fully refunded, otherwise only the royalty
+   of the units this refund took back (section 4b). A goodwill refund of part of the price takes back no unit,
+   so it leaves the royalty alone.
 
 **Which units come back.** The number named in `quantity`; otherwise every remaining unit of the line when the
 line is refunded in full or a return was confirmed; otherwise none: a goodwill refund of part of the price
@@ -250,10 +251,38 @@ removes only the paid lines' cart rows.
   differs, an error is logged and the invoice is still issued (a statutory invoice must not be
   blocked). A legacy order with no line rows falls back to one line from the old columns. There is no
   discount line: discounts are not supported.
-- **Cost of goods.** For an order with more than one line, the revenue snapshot sums each
-  line's cost (that line's drop, in the order's market) instead of costing the whole order as
-  the first product. Royalty accrual is still per order and still keyed on the first line's
-  artist: it moves to per line in phase 4.
+- **Cost of goods.** The revenue snapshot of an order with more than one line sums each line's cost
+  (that line's drop, in the order's market). Royalty no longer uses that whole-order figure: it is
+  accrued per unit (next section).
+
+---
+
+## 4b. Packing, claims, royalty and reports are per unit
+
+An order of three units is packed three times, claimed three times and earns three royalties.
+
+- **Packing.** Each live unit (`OrderLineUnit` whose hold is still `COMMITTED`) is matched to a scanned item
+  on its own. A scan goes to the first unit still waiting that the item fits (same drop; same variant when the
+  line has one), or to the unit named by `unitId`. The order stays `PAID` while any unit is waiting; when the
+  last one is scanned it gets `unitAssignedAt` and moves `PAID -> PROCESSING`. **Shipping needs that**: the
+  shipment endpoint still refuses with `ORDERS_UNIT_NOT_ASSIGNED` until every unit is assigned. The packing
+  state shows `unitsTotal`, `unitsAssigned` and every line with its units. See
+  [order-unit-assignment-api.md](order-unit-assignment-api.md). `Order.skuId` keeps mirroring the first unit.
+- **Claim.** A tap on a tag links the claim to that unit (`OrderLineUnit.claimId`); the order keeps the first
+  claim in `Order.claimId`. A unit that went back into stock after a refund keeps its old row, so the live
+  unit is the one whose hold was not released. A claim still marks a `SHIPPED` order `DELIVERED`: the order
+  has one parcel, so one tag in it proves the parcel arrived.
+- **Royalty.** Accrued when a unit is claimed, on **that unit's line**: the line's unit price (tax included,
+  shipping excluded), that drop's cost of goods in the order's market, the artist, collection and organization
+  of that drop, quantity 1. Other lines of the order, and shipping, never enter it. An order from before unit
+  rows existed falls back to the old whole-order figure.
+- **Refunds and royalty.** A refund that takes units back reverses the royalty accrued against exactly those
+  units (`skuIds`); a full refund or a lost dispute still reverses the whole order's.
+- **Reports.** The dashboard's inventory "sold" counts units of paid orders, and the artist insights (sales,
+  trend, top drops, revenue by drop and artist) read `OrderLine`: `units` is the sum of line quantities,
+  `orders` counts distinct orders, revenue is the line total. A mixed order is therefore split between the
+  artists whose drops it holds. Order-level reports (order counts, gross revenue, markets) still read the
+  `Order` and are unchanged.
 
 ---
 
@@ -293,7 +322,7 @@ Environment:
 | Phase | Missing |
 |---|---|
 | 2 (rest) | An admin **screen** for warehouses and rates (the API exists); tax on shipping; discounts; weight- or zone-based rates; carrier integration |
-| 3 (rest) | **Royalty per line.** The royalty is accrued once per order, so it is only reversed when the order is fully refunded; a refund of one line leaves it alone until accrual is per line (phase 4). Choosing *which* unit came back is by creation order, not by scanning the returned tag. An admin refund screen for lines. No real-Postgres test of the guarded balance SQL |
-| 4 | Packing a unit at a time (`/orders/:id/units`), shipping only when every unit is assigned, NFC claim and delivery per unit, royalty accrual per line, dashboard and artist-insights queries reading `OrderLine` |
+| 3 (rest) | Choosing *which* unit came back is by creation order, not by scanning the returned tag. An admin refund screen for lines. No real-Postgres test of the guarded balance SQL |
+| 4 (rest) | A refund that releases a still-unscanned unit of an order whose other units are all scanned leaves the order `PAID` (it never flips to `PROCESSING`); scan again or fix by hand. A partial-price refund takes back no unit and no royalty, so the artist keeps the full royalty on it. Orders that contain lines from several organizations are rejected at checkout, so the per-organization split of a mixed order is not a case. The packing, claim, royalty and report SQL has only run against faked databases |
 | 5 | The mobile app: cart checkout with `items`, per-line display, resume, per-line refund |
 | – | A real-Postgres concurrency test for `placeOrder`/`markPaid` (the suite uses a faked database) |

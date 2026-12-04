@@ -1240,6 +1240,31 @@ export class OrderWriteRepository {
         claimId: string;
         claimedAt: Date;
     }): Promise<string | null> {
+        // The unit the tag belongs to. Its claim is recorded on the unit; the order
+        // keeps the FIRST claim on it (`Order.claimId`), as it always did for one item.
+        const unit = await this.pickLiveUnit(
+            await this.prisma.orderLineUnit.findMany({
+                where: { skuId: input.skuId, claimId: null },
+                orderBy: { createdAt: 'desc' },
+                take: 5,
+                select: { id: true, reservationId: true, orderLine: { select: { orderId: true } } },
+            }),
+        );
+        if (unit) {
+            const marked = await this.prisma.orderLineUnit.updateMany({
+                where: { id: unit.id, claimId: null },
+                data: { claimId: input.claimId, claimedAt: input.claimedAt },
+            });
+            if (marked.count === 0) return null;
+            const orderId = unit.orderLine.orderId;
+            await this.prisma.order.updateMany({
+                where: { id: orderId, claimId: null },
+                data: { claimId: input.claimId, claimedAt: input.claimedAt },
+            });
+            return orderId;
+        }
+
+        // An order with no unit rows (it predates them): the single-item columns apply.
         const order = await this.prisma.order.findFirst({
             where: { skuId: input.skuId, claimId: null },
             select: { id: true },
@@ -1449,6 +1474,69 @@ export class OrderWriteRepository {
      * accrual needs it, and a port for one decimal would be ceremony. On
      * extraction this hop becomes a call to the catalog service.
      */
+    /**
+     * The sold unit behind a claim: its line (price, drop, cost) and its order.
+     * Royalty is earned per unit, on what that unit sold for, never on the whole
+     * order: an order can hold several drops, even several artists' work.
+     */
+    async findAccruableUnitForSku(skuId: string) {
+        const rows = await this.prisma.orderLineUnit.findMany({
+            where: {
+                skuId,
+                orderLine: { order: { status: { in: ['PAID', 'PROCESSING', 'SHIPPED', 'DELIVERED'] } } },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 5,
+            select: {
+                skuId: true,
+                reservationId: true,
+                orderLine: {
+                    select: {
+                        productId: true,
+                        variantId: true,
+                        unitPrice: true,
+                        order: {
+                            select: {
+                                id: true, buyerId: true, status: true, organizationId: true,
+                                marketId: true, currency: true,
+                            },
+                        },
+                        drop: {
+                            select: {
+                                collectionId: true,
+                                artistId: true,
+                                dropPrices: {
+                                    where: { status: 'ACTIVE' },
+                                    select: { marketId: true, variantId: true, costOfGoods: true },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        });
+        return this.pickLiveUnit(rows);
+    }
+
+    /**
+     * A unit row whose hold has not been released. A unit that went back into stock
+     * after a refund keeps its old row, and when it is sold again the sku has two:
+     * the live one is the sale that counts.
+     */
+    private async pickLiveUnit<T extends { reservationId: string | null }>(rows: T[]): Promise<T | null> {
+        const ids = rows.map((r) => r.reservationId).filter((id): id is string => id !== null);
+        const released = new Set(
+            ids.length === 0
+                ? []
+                : (await this.prisma.inventoryReservation.findMany({
+                    where: { id: { in: ids }, status: 'RELEASED' },
+                    select: { id: true },
+                })).map((r) => r.id),
+        );
+        return rows.find((r) => r.reservationId === null || !released.has(r.reservationId)) ?? null;
+    }
+
+    /** The order that sold a unit, for orders that have no unit rows. */
     findAccruableOrderForSku(skuId: string) {
         return this.prisma.order.findFirst({
             where: {

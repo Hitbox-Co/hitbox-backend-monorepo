@@ -305,6 +305,32 @@ describe('reverseForOrder', () => {
         expect(clawback?.status).toBe('ACCRUED');
     });
 
+    /** A refund of one unit takes back that unit's royalty, not the order's. */
+    it('reverses only the units it is told to, leaving the other royalties of the order alone', async () => {
+        const { service, ledger } = build();
+        ledger.findByOrder.mockResolvedValue([
+            ACCRUED_ENTRY,
+            { ...ACCRUED_ENTRY, id: 'entry-2', skuId: 'sku-2', claimId: 'claim-2', accrualKey: 'claim:claim-2:rule:rule-1:payee:artist-123' },
+            { ...ACCRUED_ENTRY, id: 'entry-3', skuId: null, accrualKey: 'legacy' },
+        ] as never);
+
+        const result = await service.reverseForOrder({ ...REVERSAL, skuIds: ['sku-2'] });
+
+        expect(result.reversedEntryIds).toEqual(['entry-2']);
+        expect(ledger.markReversed).toHaveBeenCalledTimes(1);
+        expect(ledger.markReversed).toHaveBeenCalledWith('entry-2', expect.anything());
+    });
+
+    it('with no units named, reverses the whole order as before', async () => {
+        const { service, ledger } = build();
+        ledger.findByOrder.mockResolvedValue([
+            ACCRUED_ENTRY,
+            { ...ACCRUED_ENTRY, id: 'entry-2', skuId: 'sku-2', accrualKey: 'k2' },
+        ] as never);
+        const result = await service.reverseForOrder(REVERSAL);
+        expect(result.reversedEntryIds).toEqual(['entry-1', 'entry-2']);
+    });
+
     it('skips an entry that was already reversed', async () => {
         const { service, ledger } = build();
         ledger.findByOrder.mockResolvedValue([

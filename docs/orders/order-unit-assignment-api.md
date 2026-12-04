@@ -125,6 +125,13 @@ their orders.
 
 ## 5. `GET /admin/orders/:orderId/unit` — an order's packing state
 
+> **Orders with several units.** An order can hold several lines and several units (three shirts and a poster).
+> Each live unit is scanned on its own. The same endpoints are also served under **`/units`**
+> (`GET/POST /admin/orders/:orderId/units`, `GET …/units/candidates`); `/unit` keeps working and means the same
+> thing. The order stays `PAID` until the **last** unit is scanned, then moves to `PROCESSING` and can ship.
+> The top-level `unit`, `unitAssignedAt` and `unitState` describe the first unit and the order as a whole; the
+> new `unitsTotal`, `unitsAssigned` and `lines[]` carry the rest, below.
+
 ```json
 {
   "data": {
@@ -148,6 +155,30 @@ their orders.
     "unitAssignedAt": null,
     "unitAssignedById": null,
     "readyToShip": false,
+    "unitsTotal": 1,
+    "unitsAssigned": 0,
+    "lines": [
+      {
+        "lineId": "5b2e…",
+        "position": 1,
+        "productId": "6f1c…",
+        "productCode": "123456780000",
+        "productName": "Lumen Tour Tee",
+        "variantId": "a91b…",
+        "variantLabel": "S / Red",
+        "variantCode": "123456780000-S-RED",
+        "quantity": 1,
+        "units": [
+          {
+            "unitId": "e3d4…",
+            "state": "PROVISIONAL",
+            "unit": { "skuId": "1d0f…", "skuCode": "123456780000-000001", "serialNumber": 1, "tagId": "04A1B2C3D4E5F6", "variantId": "a91b…" },
+            "assignedAt": null,
+            "assignedById": null
+          }
+        ]
+      }
+    ],
     "placedAt": "2026-10-14T09:00:00.000Z"
   }
 }
@@ -159,7 +190,9 @@ their orders.
 | `unitState` | `PROVISIONAL` → scan an item. `ASSIGNED` → already packed. `NONE` → nothing to pack (unpaid / cancelled) |
 | `unit` | `ASSIGNED`: the unit in the parcel. `PROVISIONAL`: only the placeholder — **don't go looking for it**, pick any matching item |
 | `unitAssignedAt` / `unitAssignedById` | When and by whom it was scanned |
-| `readyToShip` | `true` when assigned and `PROCESSING` |
+| `readyToShip` | `true` when **every** unit is assigned and the order is `PROCESSING` |
+| `unitsTotal` / `unitsAssigned` | Units to pack in all, and how many are scanned. Units already refunded and returned to stock are not counted |
+| `lines[].units[]` | One entry per unit to scan: its `unitId` (send it back as `unitId` to target it), `state` (`PROVISIONAL` or `ASSIGNED`) and the item (placeholder until scanned) |
 
 ---
 
@@ -229,14 +262,17 @@ Send **exactly one** way of identifying the item:
 | `skuCode` | The code printed (as a barcode/QR) on the hang tag — fastest with a handheld scanner |
 | `serialNumber` | The printed edition number. Only valid here, because a serial is unique per drop and the order says which drop |
 | `replace` | `true` to swap a unit that is **already assigned** (wrong shirt packed, damage found). Default `false` |
+| `unitId` | Optional. The order's unit this scan is for (`lines[].units[].unitId`). Without it the scan goes to the first unit still waiting that the item fits (same drop; same variant when the line has one) |
 
 **What happens on success, all in one transaction:**
 
 1. The scanned unit is checked (§9).
-2. The order's stock hold moves from the placeholder to the scanned unit. The
+2. That unit's stock hold moves from the placeholder to the scanned item. The
    placeholder goes **back into stock** immediately.
-3. The order gets the scanned unit (`skuId`), `unitAssignedAt`, `unitAssignedById`.
-4. A `PAID` order moves to `PROCESSING` (packed).
+3. The unit gets the scanned item (`skuId`), `unitAssignedAt`, `unitAssignedById`. When it is the order's first unit,
+   `Order.skuId` follows.
+4. When no live unit is left to scan, the order gets `unitAssignedAt` and a `PAID` order moves to
+   `PROCESSING` (packed). Until then it stays `PAID`.
 
 Response `200` — the packing state (§5) with `unitState: "ASSIGNED"`.
 
@@ -244,11 +280,14 @@ Response `200` — the packing state (§5) with `unitState: "ASSIGNED"`.
 |---|---|
 | Scanning the placeholder itself | Fine — it's confirmed as-is |
 | Scanning the already-assigned unit again | No-op, `200` (a double scan isn't an error) |
+| An item that fits no unit of the order (or not the unit named by `unitId`) | `400 ORDERS_WRONG_ITEM` |
+| A `unitId` that is not on the order | `404 ORDERS_UNIT_NOT_FOUND` |
+| Every unit the item fits is already assigned | `409 ORDERS_UNIT_ALREADY_ASSIGNED` unless `replace: true`, which swaps the named unit (else the first that fits) |
 | Scanning a **different** unit when one is assigned, without `replace` | `409 ORDERS_UNIT_ALREADY_ASSIGNED` — so a stray scan can't silently swap a parcel |
 | Same, with `replace: true` | The new unit is assigned; the previous one goes back into stock |
 
-Events: `orders.order.unit-assigned` `{ orderId, skuId, skuCode, previousSkuId, replaced, actorId }`,
-plus `orders.order.status-changed` when it moved `PAID → PROCESSING`.
+Events: `orders.order.unit-assigned` `{ orderId, orderLineId, unitId, skuId, skuCode, previousSkuId, replaced, allAssigned, actorId }`,
+plus `orders.order.status-changed` when the last unit moved it `PAID → PROCESSING`.
 
 ---
 
@@ -260,8 +299,8 @@ plus `orders.order.status-changed` when it moved `PAID → PROCESSING`.
 or `{ "skuCode": "123456780000-000214" }`. (`serialNumber` isn't accepted here —
 without an order, a serial is ambiguous across drops.)
 
-The server finds the **oldest** order that is waiting for exactly this unit's
-drop **and variant**, and assigns the unit to it — same checks and same
+The server finds the **oldest** order with a unit still waiting for exactly this item's
+drop **and variant**, and assigns the item to that unit — same checks and same
 transaction as §6. The response is that order's packing state, so the screen
 shows which order (and address label) the item belongs to.
 

@@ -220,8 +220,20 @@ describe('process: the order, the books and the royalty', () => {
         expect(t.finance.postRefund).toHaveBeenCalledWith(expect.objectContaining({ refundRequestId: 'r1', amount: '300.00' }));
     });
 
-    it('does NOT reverse the royalty while the order is only partly refunded', async () => {
+    it('while the order is only partly refunded, reverses the royalty of the units taken back and no others', async () => {
         const t = build();
+        await t.run();
+        expect(t.royalties.reverseForOrder).toHaveBeenCalledTimes(1);
+        expect(t.royalties.reverseForOrder).toHaveBeenCalledWith(expect.objectContaining({
+            orderId: 'o1', skuIds: ['sku-1', 'sku-2'], reasonCode: 'REFUND_REVERSAL',
+        }));
+    });
+
+    it('a goodwill refund of part of the price takes back no unit, so it leaves the royalty alone', async () => {
+        const t = build({
+            amount: '300.00',
+            reserve: { ok: true, orderLineId: LINE, lineRefunded: '300.00', lineFullyRefunded: false, orderRefunded: '300.00', orderFullyRefunded: false },
+        });
         await t.run();
         expect(t.royalties.reverseForOrder).not.toHaveBeenCalled();
     });
@@ -230,6 +242,8 @@ describe('process: the order, the books and the royalty', () => {
         const t = build({ reserve: { ok: true, orderLineId: LINE, lineRefunded: '2000.00', lineFullyRefunded: true, orderRefunded: '6000.00', orderFullyRefunded: true } });
         await t.run();
         expect(t.royalties.reverseForOrder).toHaveBeenCalledWith(expect.objectContaining({ orderId: 'o1', reasonCode: 'REFUND_REVERSAL' }));
+        // The whole order: no unit filter.
+        expect((t.royalties.reverseForOrder.mock.calls[0] as unknown as [Record<string, unknown>])[0]).not.toHaveProperty('skuIds');
     });
 
     it('audits and announces the line, the units taken back and where the order stands', async () => {

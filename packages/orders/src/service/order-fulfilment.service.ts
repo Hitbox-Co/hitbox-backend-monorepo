@@ -9,6 +9,7 @@ import {
 import type {
     AssignByScanDto,
     AssignUnitDto,
+    FulfilmentLine,
     FulfilmentQueueQuery,
     FulfilmentUnit,
     OrderFulfilment,
@@ -34,6 +35,34 @@ interface OrderFulfilmentServiceDeps {
     logger: Logger;
 }
 
+type LineRow = FulfilmentOrderRow['lines'][number];
+type UnitRow = LineRow['units'][number];
+type HoldRow = FulfilmentOrderRow['inventoryReservations'][number];
+
+/** One live unit of the order with its line and its hold: what packing works on. */
+interface Slot {
+    line: LineRow;
+    unit: UnitRow;
+    hold: HoldRow;
+}
+
+/**
+ * The order's live units. A unit whose hold is not COMMITTED any more was
+ * released (refunded, back in stock) and is no longer part of the parcel.
+ */
+function slotsOf(row: FulfilmentOrderRow): Slot[] {
+    const slots: Slot[] = [];
+    for (const line of row.lines) {
+        for (const unit of line.units) {
+            const hold =
+                row.inventoryReservations.find((r) => r.id === unit.reservationId) ??
+                row.inventoryReservations.find((r) => r.skuId === unit.skuId);
+            if (hold) slots.push({ line, unit, hold });
+        }
+    }
+    return slots;
+}
+
 function toUnit(sku: FulfilmentOrderRow['sku']): FulfilmentUnit | null {
     if (!sku) return null;
     return {
@@ -46,9 +75,33 @@ function toUnit(sku: FulfilmentOrderRow['sku']): FulfilmentUnit | null {
 }
 
 export function toFulfilment(row: FulfilmentOrderRow): OrderFulfilment {
-    const hold = row.inventoryReservations[0] ?? null;
-    const assigned = row.unitAssignedAt !== null;
+    const slots = slotsOf(row);
+    const unitsAssigned = slots.filter((s) => s.unit.unitAssignedAt !== null).length;
+    // Every live unit scanned, and the order says so. An order with no unit rows
+    // (it predates them) is read from its own columns, as before.
+    const assigned = slots.length > 0 ? unitsAssigned === slots.length && row.unitAssignedAt !== null : row.unitAssignedAt !== null;
+    const hold = slots[0]?.hold ?? row.inventoryReservations[0] ?? null;
     const unitState: OrderFulfilment['unitState'] = assigned ? 'ASSIGNED' : hold ? 'PROVISIONAL' : 'NONE';
+    const lines: FulfilmentLine[] = row.lines.map((line) => ({
+        lineId: line.id,
+        position: line.position,
+        productId: line.productId,
+        productCode: line.drop.groupCode,
+        productName: line.drop.name,
+        variantId: line.variantId,
+        variantLabel: line.variant?.label ?? null,
+        variantCode: line.variant?.variantCode ?? null,
+        quantity: line.quantity,
+        units: slots
+            .filter((s) => s.line.id === line.id)
+            .map((s) => ({
+                unitId: s.unit.id,
+                state: s.unit.unitAssignedAt !== null ? ('ASSIGNED' as const) : ('PROVISIONAL' as const),
+                unit: toUnit(s.unit.sku)!,
+                assignedAt: s.unit.unitAssignedAt?.toISOString() ?? null,
+                assignedById: s.unit.unitAssignedById,
+            })),
+    }));
     return {
         orderId: row.id,
         publicCode: row.publicCode,
@@ -60,11 +113,14 @@ export function toFulfilment(row: FulfilmentOrderRow): OrderFulfilment {
         variantLabel: row.variant?.label ?? null,
         variantCode: row.variant?.variantCode ?? null,
         unitState,
-        // Confirmed → the order's unit. Provisional → the placeholder hold.
-        unit: assigned ? toUnit(row.sku) : toUnit(hold?.sku ?? null),
+        // The first unit: the confirmed one, else the placeholder hold.
+        unit: slots[0] ? toUnit(slots[0].unit.sku) : assigned ? toUnit(row.sku) : toUnit(hold?.sku ?? null),
         unitAssignedAt: row.unitAssignedAt?.toISOString() ?? null,
         unitAssignedById: row.unitAssignedById,
         readyToShip: assigned && row.status === 'PROCESSING',
+        unitsTotal: slots.length,
+        unitsAssigned,
+        lines,
         placedAt: row.placedAt.toISOString(),
     };
 }
@@ -107,11 +163,12 @@ export class OrderFulfilmentService {
         caller: FulfilmentCaller,
     ): Promise<{ page: number; limit: number; total: number; items: UnitCandidate[] }> {
         const order = await this.requireInScope(orderId, caller);
-        const hold = this.requireAssignable(order);
+        const slots = this.requireAssignable(order);
+        const target = this.targetSlot(slots, query.unitId);
         const { total, items } = await this.deps.fulfilment.candidates({
-            productId: order.productId,
-            variantId: order.variantId,
-            heldSkuId: hold.skuId,
+            productId: target.line.productId,
+            variantId: target.line.variantId,
+            heldSkuId: target.unit.skuId,
             search: query.search,
             skip: (query.page - 1) * query.limit,
             take: query.limit,
@@ -127,7 +184,8 @@ export class OrderFulfilmentService {
                 serialNumber: sku.serialNumber,
                 tagId: sku.tagId,
                 variantId: sku.variantId,
-                heldForThisOrder: sku.id === hold.skuId,
+                // Any unit of the order: scanning one that is already on it just confirms it.
+                heldForThisOrder: slots.some((s) => s.unit.skuId === sku.id),
                 chipVerifiable: sku.chipVerifiable,
             })),
         };
@@ -136,12 +194,17 @@ export class OrderFulfilmentService {
     /** Order first: the packer opened this order, then scanned an item for it. */
     async assign(orderId: string, dto: AssignUnitDto, caller: FulfilmentCaller): Promise<OrderFulfilment> {
         const order = await this.requireInScope(orderId, caller);
+        // A bare serial number is only unique per drop: read it against the target unit's drop.
+        const serialProduct =
+            dto.serialNumber !== undefined
+                ? this.targetSlot(this.requireAssignable(order), dto.unitId).line.productId
+                : undefined;
         const unit = await this.deps.fulfilment.findUnit({
             ...(dto.tagId !== undefined && { tagId: dto.tagId }),
             ...(dto.skuCode !== undefined && { skuCode: dto.skuCode }),
-            ...(dto.serialNumber !== undefined && { serialNumber: dto.serialNumber, productId: order.productId }),
+            ...(dto.serialNumber !== undefined && serialProduct !== undefined && { serialNumber: dto.serialNumber, productId: serialProduct }),
         });
-        return this.assignUnit(order, unit, dto.replace, caller);
+        return this.assignUnit(order, unit, dto.replace, dto.unitId, caller);
     }
 
     /**
@@ -170,7 +233,7 @@ export class OrderFulfilmentService {
             );
         }
         const order = await this.requireInScope(waiting.id, caller);
-        return this.assignUnit(order, unit, false, caller);
+        return this.assignUnit(order, unit, false, undefined, caller);
     }
 
     // ── The rules ───────────────────────────────────────────────────────────
@@ -179,36 +242,17 @@ export class OrderFulfilmentService {
         order: FulfilmentOrderRow,
         unit: ScannedUnitRow | null,
         replace: boolean,
+        unitId: string | undefined,
         caller: FulfilmentCaller,
     ): Promise<OrderFulfilment> {
-        const hold = this.requireAssignable(order);
+        const slots = this.requireAssignable(order);
         if (!unit) throw this.unitNotFound();
 
-        // Scanning the unit that is already confirmed: a double scan, not an error.
-        if (order.unitAssignedAt !== null && order.skuId === unit.id) {
-            return toFulfilment(order);
-        }
-        if (order.unitAssignedAt !== null && !replace) {
-            throw AppError.conflict(
-                `This order already has ${order.sku?.skuCode ?? 'a unit'} assigned. ` +
-                'Send replace: true to swap it for the one you scanned.',
-                ORDERS_ERROR_CODES.UNIT_ALREADY_ASSIGNED,
-                { assignedSkuCode: order.sku?.skuCode ?? null },
-            );
-        }
-
-        // Right item?
-        if (unit.productId !== order.productId || (order.variantId !== null && unit.variantId !== order.variantId)) {
-            throw AppError.badRequest(
-                `Wrong item: this order is for ${order.variant?.label ?? order.drop.name}, ` +
-                `and the scanned unit (${unit.skuCode}) is not.`,
-                ORDERS_ERROR_CODES.WRONG_ITEM,
-                {
-                    expected: { productId: order.productId, variantId: order.variantId },
-                    scanned: { productId: unit.productId, variantId: unit.variantId, skuCode: unit.skuCode },
-                },
-            );
-        }
+        // Which unit of the order is this scan for?
+        const target = this.pickSlot(slots, unit, replace, unitId);
+        if (target === 'ALREADY_CONFIRMED') return toFulfilment(order);
+        const hold = target.hold;
+        const previouslyAssigned = target.unit.unitAssignedAt !== null;
 
         // Shippable?
         const problem = unshippableReason(unit);
@@ -221,9 +265,10 @@ export class OrderFulfilmentService {
         }
 
         // Free? Asked here so the refusal can say who has the unit; the swap
-        // transaction checks again under the lock and stays the authority.
+        // transaction checks again under the lock and stays the authority. A unit
+        // already held for THIS order (any of its units) is not asked about.
         const now = new Date();
-        if (unit.id !== hold.skuId) {
+        if (unit.id !== hold.skuId && !slots.some((s) => s.unit.skuId === unit.id)) {
             const holder = await this.deps.fulfilment.unitHolder(unit.id, now);
             if (holder) {
                 const on = holder.orderPublicCode ?? holder.orderId ?? 'another order';
@@ -244,23 +289,26 @@ export class OrderFulfilmentService {
             }
         }
 
-        const { statusChanged } = await this.deps.fulfilment.assign({
+        const { statusChanged, allAssigned } = await this.deps.fulfilment.assign({
             orderId: order.id,
+            unitId: target.unit.id,
             reservationId: hold.id,
-            fromSkuId: hold.skuId,
+            fromSkuId: target.unit.skuId,
             toSkuId: unit.id,
             expectedStatus: order.status,
-            expectedOrderSkuId: order.skuId,
             actorId: caller.userId,
             now,
         });
 
         await this.deps.eventBus.publish(ORDER_EVENTS.UNIT_ASSIGNED, {
             orderId: order.id,
+            orderLineId: target.line.id,
+            unitId: target.unit.id,
             skuId: unit.id,
             skuCode: unit.skuCode,
-            previousSkuId: hold.skuId === unit.id ? null : hold.skuId,
-            replaced: order.unitAssignedAt !== null,
+            previousSkuId: target.unit.skuId === unit.id ? null : target.unit.skuId,
+            replaced: previouslyAssigned,
+            allAssigned,
             actorId: caller.userId,
         });
         if (statusChanged) {
@@ -269,19 +317,84 @@ export class OrderFulfilmentService {
                 from: order.status,
                 to: 'PROCESSING',
                 actorId: caller.userId,
-                reason: 'Unit scanned and assigned at packing',
+                reason: 'Every unit scanned and assigned at packing',
             });
         }
         this.deps.logger.info(
-            { orderId: order.id, skuId: unit.id, from: hold.skuId, actorId: caller.userId },
+            { orderId: order.id, unitId: target.unit.id, skuId: unit.id, from: target.unit.skuId, allAssigned, actorId: caller.userId },
             'order unit assigned',
         );
 
         return toFulfilment((await this.deps.fulfilment.findOrder(order.id))!);
     }
 
-    /** The order can take a unit: PAID or PROCESSING, and holding stock. Returns the hold. */
-    private requireAssignable(order: FulfilmentOrderRow): FulfilmentOrderRow['inventoryReservations'][number] {
+    /**
+     * Chooses the unit of the order a scan goes to.
+     *
+     *  - An item already on the order is its own unit: scanning it again is a
+     *    no-op once confirmed, or the confirmation if it is still the placeholder.
+     *  - Otherwise the item must fit a unit (same drop; same variant when the line
+     *    has one). The first such unit still waiting takes it; when all are
+     *    assigned, only `replace` may swap one (the one named by `unitId`, else
+     *    the first that fits).
+     */
+    private pickSlot(
+        slots: Slot[],
+        unit: ScannedUnitRow,
+        replace: boolean,
+        unitId: string | undefined,
+    ): Slot | 'ALREADY_CONFIRMED' {
+        const named = unitId !== undefined ? this.targetSlot(slots, unitId) : null;
+
+        const own = slots.find((s) => s.unit.skuId === unit.id);
+        if (own && (named === null || named.unit.id === own.unit.id)) {
+            return own.unit.unitAssignedAt !== null ? 'ALREADY_CONFIRMED' : own;
+        }
+
+        const fits = (s: Slot) =>
+            unit.productId === s.line.productId && (s.line.variantId === null || unit.variantId === s.line.variantId);
+        const pool = named ? [named] : slots;
+        const matching = pool.filter(fits);
+        if (matching.length === 0) {
+            const expected = (named ?? slots[0])!;
+            throw AppError.badRequest(
+                `Wrong item: this order is for ${expected.line.variant?.label ?? expected.line.drop.name}, ` +
+                `and the scanned unit (${unit.skuCode}) is not.`,
+                ORDERS_ERROR_CODES.WRONG_ITEM,
+                {
+                    expected: { productId: expected.line.productId, variantId: expected.line.variantId },
+                    scanned: { productId: unit.productId, variantId: unit.variantId, skuCode: unit.skuCode },
+                },
+            );
+        }
+        const waiting = matching.find((s) => s.unit.unitAssignedAt === null);
+        if (waiting) return waiting;
+        const assignedOne = matching[0]!;
+        if (!replace) {
+            throw AppError.conflict(
+                `This order already has ${assignedOne.unit.sku.skuCode} assigned. ` +
+                'Send replace: true to swap it for the one you scanned.',
+                ORDERS_ERROR_CODES.UNIT_ALREADY_ASSIGNED,
+                { assignedSkuCode: assignedOne.unit.sku.skuCode },
+            );
+        }
+        return assignedOne;
+    }
+
+    /** The named unit of the order, else the first still waiting, else the first. */
+    private targetSlot(slots: Slot[], unitId: string | undefined): Slot {
+        if (unitId !== undefined) {
+            const found = slots.find((s) => s.unit.id === unitId);
+            if (!found) {
+                throw AppError.notFound('That unit is not on this order.', ORDERS_ERROR_CODES.UNIT_NOT_FOUND);
+            }
+            return found;
+        }
+        return slots.find((s) => s.unit.unitAssignedAt === null) ?? slots[0]!;
+    }
+
+    /** The order can take units: PAID or PROCESSING, and holding stock. Returns its live units. */
+    private requireAssignable(order: FulfilmentOrderRow): Slot[] {
         if (!(UNIT_ASSIGNABLE_STATUSES as readonly string[]).includes(order.status)) {
             throw AppError.badRequest(
                 `A unit can be assigned only to a PAID or PROCESSING order; this one is ${order.status}.`,
@@ -289,14 +402,14 @@ export class OrderFulfilmentService {
                 { status: order.status },
             );
         }
-        const hold = order.inventoryReservations[0];
-        if (!hold) {
+        const slots = slotsOf(order);
+        if (slots.length === 0) {
             throw AppError.badRequest(
                 'This order holds no stock, so there is nothing to assign a unit to.',
                 ORDERS_ERROR_CODES.NOT_ASSIGNABLE,
             );
         }
-        return hold;
+        return slots;
     }
 
     /** Missing and out-of-scope look the same (404), so ids can't be probed. */

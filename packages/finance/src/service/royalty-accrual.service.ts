@@ -56,6 +56,11 @@ export interface ReversalInput {
     refundRequestId?: string | null;
     disputeCaseId?: string | null;
     correlationId?: string;
+    /**
+     * Reverse only the royalty accrued against these units. Omit to reverse the
+     * whole order, which is what a full refund or a lost dispute does.
+     */
+    skuIds?: string[];
 }
 
 export interface ReversalResult {
@@ -281,8 +286,12 @@ export class RoyaltyAccrualService {
     async reverseForOrder(input: ReversalInput): Promise<ReversalResult> {
         const correlationId = input.correlationId ?? randomUUID();
         const entries = await this.deps.ledger.findByOrder(input.orderId);
+        const only = input.skuIds ? new Set(input.skuIds) : null;
         const originals = entries.filter(
-            (entry) => entry.entryType === 'ORIGINAL' && entry.status !== 'REVERSED',
+            (entry) =>
+                entry.entryType === 'ORIGINAL' &&
+                entry.status !== 'REVERSED' &&
+                (only === null || (entry.skuId !== null && only.has(entry.skuId))),
         );
 
         const result: ReversalResult = {
