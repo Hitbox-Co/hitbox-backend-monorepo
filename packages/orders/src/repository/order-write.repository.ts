@@ -5,8 +5,10 @@ import { AppError } from '@hitbox/shared';
 import { BASKET_ERROR_CODES, ORDERS_ERROR_CODES } from '../constants/orders.constant';
 import { basketKey, normaliseBasket } from '../domain/checkout-key';
 import type { BasketLine } from '../domain/checkout-key';
+import type { IDiscountPricing, DiscountQuote } from '../domain/interfaces/discount-pricing.interface';
 import type { ILineTaxQuoter, LineTaxSnapshot } from '../domain/interfaces/line-tax.interface';
 import { chooseMarket } from '../domain/market-resolution';
+import { fromMinorUnits, taxInNet, toMinorUnits } from '../domain/minor-units';
 import {
     resolveShippingRate,
     shippingForLine,
@@ -42,6 +44,9 @@ interface PurchasableProduct {
     organizationId: string | null;
     /** Drives category-level shipping rates. */
     category: string | null;
+    /** Discount targeting. */
+    collectionId: string | null;
+    artistId: string | null;
     releaseStart: Date | null;
     releaseEnd: Date | null;
 }
@@ -72,6 +77,8 @@ export interface PlaceOrderParams {
     billingAddressId: string | null;
     /** Optional client Idempotency-Key, unique per buyer. */
     clientRequestKey?: string | null;
+    /** A coupon code the buyer entered. Validated for real inside placeOrder. */
+    couponCode?: string | null;
     now: Date;
 }
 
@@ -86,7 +93,9 @@ export interface PlacedLine {
     /** The tax inside `subtotal`. */
     taxAmount: Prisma.Decimal;
     shippingAmount: Prisma.Decimal;
-    /** subtotal + shippingAmount. */
+    /** Item discount plus shipping waived, as stored on the line. */
+    discountAmount: Prisma.Decimal;
+    /** subtotal + shippingAmount - discountAmount. */
     lineTotal: Prisma.Decimal;
     costOfGoods: Prisma.Decimal | null;
     /** One held unit per quantity. */
@@ -199,6 +208,8 @@ function availableSkuWhere(
 export interface OrderWriteRepositoryDeps {
     /** Freezes each line's tax onto the order. Without it, lines carry no tax snapshot. */
     lineTax?: ILineTaxQuoter | undefined;
+    /** Prices coupons and automatic discounts and keeps a coupon's life in step with the order. */
+    discounts?: IDiscountPricing | undefined;
 }
 
 export class OrderWriteRepository {
@@ -320,6 +331,8 @@ export class OrderWriteRepository {
                 archivedAt: true,
                 organizationId: true,
                 category: true,
+                collectionId: true,
+                artistId: true,
                 releaseStart: true,
                 releaseEnd: true,
             },
@@ -617,7 +630,7 @@ export class OrderWriteRepository {
             : priced.map(() => null);
         const shippingContext = await this.loadShippingContext(organizationId, priced[0]!.price.marketId);
 
-        const finals = priced.map((p, index) => {
+        const preFinals = priced.map((p, index) => {
             const tax = taxes[index] ?? null;
             const rate = resolveShippingRate(shippingContext.rates, {
                 productId: p.line.productId,
@@ -627,6 +640,7 @@ export class OrderWriteRepository {
             const shippingAmount = shippingForLine(rate, p.line.quantity);
             return {
                 ...p,
+                lineId: randomUUID(),
                 tax,
                 rate,
                 shippingAmount,
@@ -634,10 +648,61 @@ export class OrderWriteRepository {
                 lineTotal: p.subtotal.plus(shippingAmount),
             };
         });
+
+        // Discounts: the coupon (validated for real here) and the automatic ones, worked out
+        // in integer minor units and frozen onto the lines like tax and shipping.
+        const discountQuote: DiscountQuote | null = this.deps.discounts
+            ? await this.deps.discounts.quote({
+                buyerId: params.buyerId,
+                marketId: priced[0]!.price.marketId!,
+                currency,
+                couponCode: params.couponCode ?? null,
+                now: params.now,
+                lines: preFinals.map((p) => ({
+                    lineId: p.lineId,
+                    productId: p.line.productId,
+                    collectionId: products.get(p.line.productId)?.collectionId ?? null,
+                    artistId: products.get(p.line.productId)?.artistId ?? null,
+                    category: products.get(p.line.productId)?.category ?? null,
+                    quantity: p.line.quantity,
+                    unitMinor: toMinorUnits(p.unitPrice),
+                    subtotalMinor: toMinorUnits(p.subtotal),
+                    shippingMinor: toMinorUnits(p.shippingAmount),
+                })),
+            })
+            : null;
+        const finals = preFinals.map((p) => {
+            const alloc = discountQuote?.perLine.find((l) => l.lineId === p.lineId);
+            if (!alloc || (alloc.amountMinor === 0 && alloc.shippingMinor === 0)) {
+                return { ...p, itemDiscount: new Prisma.Decimal(0), discountAmount: new Prisma.Decimal(0) };
+            }
+            const itemDiscount = fromMinorUnits(alloc.amountMinor);
+            const discountAmount = fromMinorUnits(alloc.amountMinor + alloc.shippingMinor);
+            // The tax inside the price is recomputed on what is actually paid for the goods.
+            const tax = p.tax && alloc.amountMinor > 0
+                ? { ...p.tax, taxAmount: taxInNet(p.subtotal.minus(itemDiscount), p.tax.taxRate).toFixed(2) }
+                : p.tax;
+            return {
+                ...p,
+                tax,
+                itemDiscount,
+                discountAmount,
+                // lineTotal = subtotal + shipping - discount (item part and waived shipping).
+                lineTotal: p.subtotal.plus(p.shippingAmount).minus(discountAmount),
+            };
+        });
         const amount = finals.reduce((sum, p) => sum.plus(p.lineTotal), new Prisma.Decimal(0));
         const subtotalAmount = finals.reduce((sum, p) => sum.plus(p.subtotal), new Prisma.Decimal(0));
         const taxAmount = finals.reduce((sum, p) => sum.plus(p.tax?.taxAmount ?? 0), new Prisma.Decimal(0));
         const shippingTotal = finals.reduce((sum, p) => sum.plus(p.shippingAmount), new Prisma.Decimal(0));
+        const discountTotal = finals.reduce((sum, p) => sum.plus(p.discountAmount), new Prisma.Decimal(0));
+        if (amount.lte(0) && discountTotal.gt(0)) {
+            // Stripe cannot charge nothing; a free order is not supported (docs/orders/discounts-design.md).
+            throw AppError.badRequest(
+                'This discount would make the order free, which is not supported. Try a smaller discount.',
+                'DISCOUNT_COVERS_TOTAL',
+            );
+        }
         const totalUnits = basket.reduce((sum, l) => sum + l.quantity, 0);
         const expiresAt = new Date(params.now.getTime() + params.holdSeconds * 1000);
         const nowSql = params.now.toISOString();
@@ -666,10 +731,11 @@ export class OrderWriteRepository {
                         subtotalAmount,
                         taxAmount,
                         shippingAmount: shippingTotal,
+                        discountAmount: discountTotal,
                         currency,
                         gateway: 'STRIPE',
                         termsAcceptedAt: params.termsAccepted ? params.now : null,
-                        checkoutKey: basketKey(basket, params.marketId),
+                        checkoutKey: basketKey(basket, params.marketId, params.couponCode ?? null),
                         clientRequestKey: params.clientRequestKey ?? null,
                         placedAt: params.now,
                         updatedAt: params.now,
@@ -682,7 +748,7 @@ export class OrderWriteRepository {
 
                 const placed: PlacedLine[] = [];
                 for (const p of finals) {
-                    const lineId = randomUUID();
+                    const lineId = p.lineId;
                     await tx.orderLine.create({
                         data: {
                             id: lineId,
@@ -697,10 +763,17 @@ export class OrderWriteRepository {
                             taxAmount: p.tax ? new Prisma.Decimal(p.tax.taxAmount) : new Prisma.Decimal(0),
                             hsnCode: p.tax?.hsnCode ?? null,
                             shippingAmount: p.shippingAmount,
+                            discountAmount: p.discountAmount,
                             lineTotal: p.lineTotal,
                             warehouseId: p.rate ? shippingContext.warehouseId : null,
                             snapshot: {
                                 marketId: p.price.marketId,
+                                discount: p.discountAmount.gt(0)
+                                    ? {
+                                        itemAmount: p.itemDiscount.toFixed(2),
+                                        shippingWaived: p.discountAmount.minus(p.itemDiscount).toFixed(2),
+                                    }
+                                    : null,
                                 tax: p.tax
                                     ? { taxType: p.tax.taxType, configurationId: p.tax.configurationId }
                                     : null,
@@ -772,6 +845,7 @@ export class OrderWriteRepository {
                         subtotal: p.subtotal,
                         taxAmount: p.tax ? new Prisma.Decimal(p.tax.taxAmount) : new Prisma.Decimal(0),
                         shippingAmount: p.shippingAmount,
+                        discountAmount: p.discountAmount,
                         lineTotal: p.lineTotal,
                         costOfGoods: p.price.costOfGoods,
                         skuIds: units.map((u) => u.id),
@@ -797,6 +871,18 @@ export class OrderWriteRepository {
                         'Someone else took one of these units a moment ago. Try again.',
                         ORDERS_ERROR_CODES.OUT_OF_STOCK,
                     );
+                }
+
+                // Last, so a coupon limit lost to a concurrent buyer rolls the whole order back.
+                if (this.deps.discounts && discountQuote && discountQuote.totalMinor + discountQuote.shippingWaivedMinor > 0) {
+                    await this.deps.discounts.reserve(tx, {
+                        orderId,
+                        buyerId: params.buyerId,
+                        currency,
+                        quote: discountQuote,
+                        expiresAt,
+                        now: params.now,
+                    });
                 }
 
                 await this.snapshotAddresses(tx, {
@@ -923,6 +1009,8 @@ export class OrderWriteRepository {
                     });
                     // Cancelled between our read and this write: undo the commit.
                     if (updated.count === 0) throw new SettlementLost();
+                    // The coupon was only reserved while the order waited for payment.
+                    await this.deps.discounts?.redeem(tx, input.orderId, input.settledAt);
 
                     // Each committed unit becomes a row of its line (packing and the NFC
                     // claim are tracked per unit). Skipped for holds that predate lines.
@@ -986,6 +1074,9 @@ export class OrderWriteRepository {
                 where: { orderId: input.orderId, status: 'HELD' },
                 data: { status: 'RELEASED' },
             });
+            if (updated.count > 0) {
+                await this.deps.discounts?.release(tx, input.orderId, 'PAYMENT_FAILED', new Date());
+            }
             return updated.count > 0;
         });
     }
@@ -1346,6 +1437,7 @@ export class OrderWriteRepository {
                 where: { orderId: input.orderId, status: 'HELD' },
                 data: { status: 'RELEASED' },
             });
+            await this.deps.discounts?.release(tx, input.orderId, input.source, input.now);
             return true;
         });
     }
@@ -1405,14 +1497,16 @@ export class OrderWriteRepository {
         lines: BasketLine[];
         marketId: string | null;
         clientRequestKey?: string | null;
+        couponCode?: string | null;
     }): Promise<string | null> {
+        const key = basketKey(input.lines, input.marketId, input.couponCode ?? null);
         if (input.clientRequestKey) {
             const byKey = await this.prisma.order.findFirst({
                 where: { buyerId: input.buyerId, clientRequestKey: input.clientRequestKey },
                 select: { id: true, checkoutKey: true },
             });
             if (byKey) {
-                if (byKey.checkoutKey && byKey.checkoutKey !== basketKey(input.lines, input.marketId)) {
+                if (byKey.checkoutKey && byKey.checkoutKey !== key) {
                     throw AppError.conflict(
                         'This checkout key was already used for different items.',
                         BASKET_ERROR_CODES.CHECKOUT_KEY_REUSED,
@@ -1424,7 +1518,7 @@ export class OrderWriteRepository {
         const order = await this.prisma.order.findFirst({
             where: {
                 buyerId: input.buyerId,
-                checkoutKey: basketKey(input.lines, input.marketId),
+                checkoutKey: key,
                 status: 'PENDING_PAYMENT',
                 inventoryReservations: { some: { status: 'HELD', expiresAt: { gt: new Date() } } },
             },
@@ -1503,6 +1597,10 @@ export class OrderWriteRepository {
                         productId: true,
                         variantId: true,
                         unitPrice: true,
+                        // The price actually paid per unit is worked out from these when a discount applied.
+                        subtotal: true,
+                        quantity: true,
+                        snapshot: true,
                         order: {
                             select: {
                                 id: true, buyerId: true, status: true, organizationId: true,
@@ -1678,6 +1776,7 @@ export class OrderWriteRepository {
                         taxRate: true,
                         hsnCode: true,
                         shippingAmount: true,
+                        subtotal: true,
                         snapshot: true,
                         drop: { select: { name: true } },
                         units: { select: { skuId: true } },

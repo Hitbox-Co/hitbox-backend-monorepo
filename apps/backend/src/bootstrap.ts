@@ -21,6 +21,7 @@ import { createCollectionsModule } from '@hitbox/collections';
 import { createArtistModule } from '@hitbox/artist';
 import { createContentModule } from '@hitbox/content';
 import { createClaimsModule } from '@hitbox/claims';
+import { createDiscountsModule } from '@hitbox/discounts';
 import { createMarketsModule } from '@hitbox/markets';
 import { createOrganizationsModule } from '@hitbox/organizations';
 import { createOrdersModule } from '@hitbox/orders';
@@ -433,6 +434,17 @@ export function bootstrap(): Bootstrapped {
     // alone because the full tax module is constructed after both.
     const taxQuoter = createTaxQuoter({ configurations: new TaxConfigurationRepository(prisma) });
 
+    // Coupons and automatic offers (docs/orders/discounts-design.md). Built before orders and
+    // payments because both consume it through their own ports: orders prices and reserves with
+    // it, payments previews with it. The audit recorder is deferred like orders' own.
+    const discountsModule = createDiscountsModule({
+        prisma,
+        guard: accessControlModule.guard,
+        audit: { record: (input) => auditModule.recorder.record(input as never) },
+        resolveCaller: adminView,
+        resolveBuyer: (req: Request) => req.auth?.accountId as string,
+    });
+
     const ordersModule = createOrdersModule({
         prisma,
         eventBus,
@@ -450,6 +462,8 @@ export function bootstrap(): Bootstrapped {
         cartCatalog: productsModule.cards,
         // Each order line's tax is frozen at checkout (docs/orders/multi-item-orders.md).
         lineTax: taxQuoter,
+        // Prices coupons and keeps a coupon reservation in step with the order.
+        discounts: discountsModule.pricing,
     });
 
     /**
@@ -867,6 +881,8 @@ export function bootstrap(): Bootstrapped {
         // events and is constructed after it.
         addresses: usersModule.addresses,
         tax: taxQuoter,
+        // What a coupon takes off, in the checkout quote and /coupons/validate.
+        discounts: discountsModule.pricing,
         webhookSigningSecret: env.STRIPE_WEBHOOK_SECRET,
         webhookToleranceSeconds: env.PAYMENT_WEBHOOK_TOLERANCE_SECONDS,
         holdSeconds: env.INVENTORY_HOLD_SECONDS,
@@ -951,6 +967,9 @@ export function bootstrap(): Bootstrapped {
         adminMarkets: marketsModule.createRouter(authModule.requireAuth),
         markets: marketsModule.createPublicRouter(),
         adminOrders: ordersModule.createRouter(authModule.requireAuth),
+        adminDiscounts: discountsModule.createRouter(authModule.requireAuth),
+        cartCoupon: discountsModule.createCartCouponRouter(authModule.requireAuth),
+        coupons: discountsModule.createCouponsRouter(authModule.requireAuth),
         orders: ordersModule.createBuyerRouter(authModule.requireAuth),
         adminReleases: releasesModule.createRouter(authModule.requireAuth),
         adminProducts: productsModule.createAdminRouter(authModule.requireAuth),

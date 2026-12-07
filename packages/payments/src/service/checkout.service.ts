@@ -11,6 +11,7 @@ import type { IPaymentGateway } from '../domain/interfaces/payment-gateway.inter
 import { gatewayFailure } from '../domain/gateway-error';
 import type { IOrderLedger, QuotedSale } from '../domain/interfaces/order-ledger.interface';
 import type { IAddressBook, ITaxEstimator } from '../domain/interfaces/checkout-support.interface';
+import type { IDiscountPreview } from '../domain/interfaces/discount-preview.interface';
 import type { GatewayConfigRepository } from '../repository/gateway-config.repository';
 import type { PaymentRepository } from '../repository/payment.repository';
 import { basketLinesOf } from '../dto/payments.dto';
@@ -41,6 +42,8 @@ export interface CheckoutServiceDeps {
      * asks for a billing address; production wires it.
      */
     tax?: ITaxEstimator | undefined;
+    /** Shows what a coupon and automatic offers take off. Without it a quote has no discount. */
+    discounts?: IDiscountPreview | undefined;
     /**
      * Whether one order may hold more than one line or unit. Off by default: a
      * multi-unit order cannot yet be packed, shipped or claimed unit by unit, so
@@ -104,6 +107,7 @@ export class CheckoutService {
             lines,
             marketId,
             clientRequestKey,
+            couponCode: dto.couponCode ?? null,
         });
         if (openOrderId) {
             this.deps.logger.info(
@@ -135,6 +139,7 @@ export class CheckoutService {
             shippingAddressId: addresses.shippingId,
             billingAddressId: addresses.billingId,
             clientRequestKey,
+            couponCode: dto.couponCode ?? null,
         });
         const holds = placed.lines.flatMap((line) =>
             line.skuIds.map((skuId, i) => ({
@@ -352,14 +357,70 @@ export class CheckoutService {
                 taxRate: estimate?.taxRate ?? '0.000',
                 taxAmount: lineTax.toFixed(2),
                 shippingAmount: shipping.toFixed(2),
+                discountAmount: '0.00',
                 lineTotal: lineSubtotal.plus(shipping).toFixed(2),
                 availability: sale.availability,
                 unavailableReason: sale.unavailableReason,
             });
         }
 
+        // Discounts: the coupon the buyer entered and any automatic offer, from the discounts module.
+        let discountTotal = new Prisma.Decimal(0);
+        let discountView: CheckoutQuoteView['discount'] = null;
+        const marketForDiscount = marketId ?? sales[0]!.sale.marketId;
+        if (this.deps.discounts && marketForDiscount) {
+            const result = await this.deps.discounts.preview({
+                buyerId,
+                marketId: marketForDiscount,
+                currency: sales[0]!.sale.currency,
+                couponCode: dto.couponCode ?? null,
+                lines: priced.map((p, index) => ({
+                    lineKey: String(index),
+                    productId: p.productId,
+                    quantity: p.quantity,
+                    unitMinor: Math.round(Number(p.unitPrice) * 100),
+                    subtotalMinor: Math.round(Number(p.lineSubtotal) * 100),
+                    shippingMinor: Math.round(Number(p.shippingAmount) * 100),
+                })),
+            });
+            for (const [index, entry] of priced.entries()) {
+                const alloc = result.perLine.find((l) => l.lineKey === String(index));
+                if (!alloc || (alloc.amountMinor === 0 && alloc.shippingMinor === 0)) continue;
+                const lineDiscount = new Prisma.Decimal(alloc.amountMinor + alloc.shippingMinor).div(100);
+                entry.discountAmount = lineDiscount.toFixed(2);
+                entry.lineTotal = new Prisma.Decimal(entry.lineSubtotal)
+                    .plus(entry.shippingAmount).minus(lineDiscount).toFixed(2);
+                // Tax is recomputed on what is paid for the goods, as the order will freeze it.
+                if (this.deps.tax && alloc.amountMinor > 0) {
+                    const net = new Prisma.Decimal(entry.lineSubtotal).minus(new Prisma.Decimal(alloc.amountMinor).div(100));
+                    const re = await this.deps.tax.estimate({
+                        productId: entry.productId,
+                        countryCode: addresses.billing?.countryCode ?? null,
+                        stateCode: addresses.billing?.state ?? null,
+                        currency: sales[0]!.sale.currency,
+                        unitPrice: net.toFixed(2),
+                    });
+                    taxTotal = taxTotal.minus(entry.taxAmount).plus(re.taxAmount);
+                    entry.taxAmount = new Prisma.Decimal(re.taxAmount).toFixed(2);
+                }
+                discountTotal = discountTotal.plus(lineDiscount);
+            }
+            if (result.applied.length > 0) {
+                discountView = {
+                    couponCode: dto.couponCode?.trim().toUpperCase() ?? null,
+                    applied: result.applied.map((a) => ({
+                        campaignKey: a.campaignKey,
+                        couponCode: a.couponCode,
+                        type: a.type,
+                        amount: new Prisma.Decimal(a.amountMinor).div(100).toFixed(2),
+                    })),
+                    totalAmount: discountTotal.toFixed(2),
+                };
+            }
+        }
+
         const first = sales[0]!.sale;
-        const total = subtotal.plus(shippingTotal);
+        const total = subtotal.plus(shippingTotal).minus(discountTotal);
         // The basket is only as buyable as its worst line.
         const blocked = sales.find(({ sale }) => sale.availability !== 'IN_STOCK')?.sale ?? null;
 
@@ -380,12 +441,13 @@ export class CheckoutService {
             availability: blocked?.availability ?? 'IN_STOCK',
             unavailableReason: blocked?.unavailableReason ?? null,
             billingAddressRequired,
+            discount: discountView,
             lines: priced,
             totals: {
                 subtotal: subtotal.toFixed(2),
                 taxAmount: taxTotal.toFixed(2),
                 shippingAmount: shippingTotal.toFixed(2),
-                discountAmount: '0.00',
+                discountAmount: discountTotal.toFixed(2),
                 totalAmount: total.toFixed(2),
             },
         };

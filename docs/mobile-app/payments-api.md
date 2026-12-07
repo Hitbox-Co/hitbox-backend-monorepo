@@ -744,7 +744,7 @@ older app builds. `amount` is the order's grand total.
 
 **Quote.** `POST /checkout/quote` with `items` returns, besides the existing top-level fields
 (which describe the **first line**, one unit), `lines[]` (each: `unitPrice`, `quantity`,
-`lineSubtotal`, `taxType`, `taxRate`, `taxAmount`, `shippingAmount` (from the shipping rate for the line and its quantity), `lineTotal` (`lineSubtotal + shippingAmount`), `availability`,
+`lineSubtotal`, `taxType`, `taxRate`, `taxAmount`, `shippingAmount` (from the shipping rate for the line and its quantity), `discountAmount`, `lineTotal` (`lineSubtotal + shippingAmount - discountAmount`), `availability`,
 `unavailableReason`) and `totals` (`subtotal`, `taxAmount`, `shippingAmount`, `discountAmount`,
 `totalAmount`). Tax is worked out **per line** on the line's whole price, then summed. `totalAmount`
 (top level and in `totals`) is the whole basket, and is what checkout charges. Every line is
@@ -754,6 +754,44 @@ line's: asking for three units when two are free is `SOLD_OUT` for that line.
 **Settlement is checked.** The webhook settles the order only if the amount the provider took
 equals the order total. A mismatch parks the payment for review and marks nothing paid. A
 `payment_intent.canceled` event cancels the order and releases every hold.
+
+---
+
+## Coupons and discounts
+
+Rules and as-built details: [docs/orders/discounts-design.md](../orders/discounts-design.md), section 8.
+
+**Sending a code.** `POST /checkout/quote` and `POST /checkout` take an optional `couponCode`
+(string, case-insensitive). The server works out the discount; **never compute or send an amount**.
+`POST /coupons/validate` takes the same body as `/checkout/quote` with `couponCode` required, and
+answers `{ valid: true, discount, totals, lines }` or a 400.
+
+**What comes back.** `discount` is `null` when nothing was taken off, otherwise
+`{ couponCode, applied: [{ campaignKey, couponCode, type, amount }], totalAmount }`. Every line has
+`discountAmount` (item discount plus shipping waived) and `lineTotal` is already net. `totals.discountAmount`
+is the sum, and `totals.totalAmount = subtotal + shippingAmount - discountAmount`: that is what the card is
+charged. Automatic offers (no code) show up in `discount` too, with `couponCode: null`.
+
+**Errors** (HTTP 400, `error.code`; show the message, it is written for the buyer):
+`INVALID_COUPON`, `COUPON_NOT_STARTED`, `COUPON_EXPIRED`, `COUPON_INACTIVE`, `COUPON_USAGE_LIMIT_REACHED`,
+`USER_USAGE_LIMIT_REACHED`, `MINIMUM_ORDER_NOT_MET`, `MARKET_NOT_SUPPORTED`, `CURRENCY_MISMATCH`,
+`PRODUCT_NOT_ELIGIBLE`, `USER_NOT_ELIGIBLE`, `FIRST_ORDER_ONLY`, `NEW_USER_ONLY`, `COUPON_NOT_COMBINABLE`,
+`EXCLUDED_PRODUCT_IN_CART`. Also `DISCOUNT_COVERS_TOTAL`: the discount would make the order free, which is
+not supported. A code that was valid at quote time can still fail at `POST /checkout` (someone took the last
+use); handle the same codes there.
+
+**Cart coupon.** `PUT /cart/coupon { code }` stores the code on the cart (checks only that it exists, is
+the buyer's, is live and has uses left), `GET /cart/coupon` returns `{ code, valid, reason }` (re-checked,
+so an expired code shows `valid: false` with a reason), `DELETE /cart/coupon` removes it. Apply is limited
+to 10 per minute. The stored code is for the app to show; **send it in `/checkout/quote` and `/checkout`
+yourself**. `GET /coupons/available` lists codes assigned to the buyer's account that are still usable.
+
+**Lifecycle.** The code is reserved with the order (so it counts while the buyer pays), used for good when
+payment settles, and given back if the order fails, is cancelled or expires. A refund does not give a use
+back. Refunds are capped at what was paid for the line, so a discounted line refunds the discounted amount.
+
+**Idempotency.** Retrying the same basket with the same code resumes the open order; the same basket with a
+different code (or none) is a new order.
 
 ---
 

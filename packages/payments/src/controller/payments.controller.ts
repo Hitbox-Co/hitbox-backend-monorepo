@@ -1,5 +1,5 @@
 import type { Request, RequestHandler } from 'express';
-import { asyncHandler } from '@hitbox/shared';
+import { AppError, asyncHandler } from '@hitbox/shared';
 import type { PaymentAccess } from '../domain/payment-access';
 import {
     approveRefundSchema,
@@ -67,6 +67,20 @@ export class PaymentsController {
         const dto = checkoutQuoteSchema.parse(req.body);
         const buyerId = this.deps.resolveBuyer(req);
         res.json({ data: await this.deps.checkout.quote(dto, buyerId) });
+    });
+
+    /**
+     * POST /coupons/validate: the quote for a basket with a coupon, which must be present. A bad code
+     * answers 400 with its code (INVALID_COUPON, COUPON_EXPIRED, ...). Nothing is reserved.
+     */
+    validateCoupon: RequestHandler = asyncHandler(async (req, res) => {
+        const dto = checkoutQuoteSchema.parse(req.body);
+        if (!dto.couponCode) {
+            throw AppError.badRequest('Send the coupon code to check.', 'INVALID_COUPON');
+        }
+        const buyerId = this.deps.resolveBuyer(req);
+        const quote = await this.deps.checkout.quote(dto, buyerId);
+        res.json({ data: { valid: true, discount: quote.discount, totals: quote.totals, lines: quote.lines } });
     });
 
     /** POST /checkout/:orderId/resume — back to paying for an unpaid order. */

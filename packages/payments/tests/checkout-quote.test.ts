@@ -82,9 +82,10 @@ describe('CheckoutService.quote', () => {
             unitPrice: '2499.00', subtotal: '2231.25', taxType: 'GST', taxRate: '12.000', taxAmount: '267.75',
             shippingAmount: '0.00', totalAmount: '2499.00',
             availability: 'IN_STOCK', unavailableReason: null, billingAddressRequired: false,
+            discount: null,
             lines: [{
                 productId: 'p1', variantId: null, quantity: 1, unitPrice: '2499.00', lineSubtotal: '2499.00',
-                taxType: 'GST', taxRate: '12.000', taxAmount: '267.75', shippingAmount: '0.00', lineTotal: '2499.00',
+                taxType: 'GST', taxRate: '12.000', taxAmount: '267.75', shippingAmount: '0.00', discountAmount: '0.00', lineTotal: '2499.00',
                 availability: 'IN_STOCK', unavailableReason: null,
             }],
             totals: { subtotal: '2499.00', taxAmount: '267.75', shippingAmount: '0.00', discountAmount: '0.00', totalAmount: '2499.00' },

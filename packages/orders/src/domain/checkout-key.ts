@@ -30,9 +30,15 @@ export function normaliseBasket(lines: readonly BasketLine[]): BasketLine[] {
  * checkout (lost response, double tap) produces the same key and so lands on
  * the open order instead of holding a second set of units.
  */
-export function basketKey(lines: readonly BasketLine[], marketId: string | null): string {
+export function basketKey(
+    lines: readonly BasketLine[],
+    marketId: string | null,
+    couponCode: string | null = null,
+): string {
     const canonical = normaliseBasket(lines)
         .map((l) => `${l.productId}:${l.variantId ?? ''}:${l.quantity}`)
         .join('|');
-    return createHash('sha256').update(`${canonical}#${marketId ?? ''}`).digest('hex');
+    // A different coupon is a different price, so it must not land on an open order priced without it.
+    const coupon = couponCode ? `#${couponCode.trim().toUpperCase()}` : '';
+    return createHash('sha256').update(`${canonical}#${marketId ?? ''}${coupon}`).digest('hex');
 }

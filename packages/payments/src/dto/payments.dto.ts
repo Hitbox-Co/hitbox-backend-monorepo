@@ -80,6 +80,8 @@ export const checkoutSchema = z
         termsAccepted: z.literal(true),
         shippingAddressId: uuid.optional(),
         billingAddressId: uuid.optional(),
+        /** A coupon code. Validated server-side; an amount is never taken from the client. */
+        couponCode: z.string().trim().min(1).max(64).optional(),
         /** Chosen provider. Only STRIPE exists today; the column is an enum. */
         gateway: z.enum(['STRIPE']).default('STRIPE'),
     })
@@ -95,6 +97,8 @@ export const checkoutQuoteSchema = z
         marketId: uuid.optional(),
         shippingAddressId: uuid.optional(),
         billingAddressId: uuid.optional(),
+        /** A coupon code. Validated server-side; an amount is never taken from the client. */
+        couponCode: z.string().trim().min(1).max(64).optional(),
     })
     .refine(hasBasket, { message: BASKET_MESSAGE, path: ['items'] });
 export type CheckoutQuoteDto = z.infer<typeof checkoutQuoteSchema>;
@@ -113,7 +117,9 @@ export interface CheckoutQuoteLineView {
     /** The part of this line's price that is tax. */
     taxAmount: string;
     shippingAmount: string;
-    /** What this line adds to the charge: lineSubtotal + shippingAmount. */
+    /** Off this line by a coupon or automatic offer (waived shipping included). "0.00" when none. */
+    discountAmount: string;
+    /** What this line adds to the charge: lineSubtotal + shippingAmount - discountAmount. */
     lineTotal: string;
     availability: 'IN_STOCK' | 'SOLD_OUT' | 'NOT_ON_SALE';
     unavailableReason: 'NOT_PUBLISHED' | 'NOT_OPEN_YET' | 'CLOSED' | 'SOLD_OUT' | null;
@@ -146,6 +152,12 @@ export interface CheckoutQuoteView {
     unavailableReason: 'NOT_PUBLISHED' | 'NOT_OPEN_YET' | 'CLOSED' | 'SOLD_OUT' | null;
     /** True when checkout will refuse without a billing address. */
     billingAddressRequired: boolean;
+    /** The offers applied, or null when none. Present only so the app can show what was taken off and why. */
+    discount: {
+        couponCode: string | null;
+        applied: { campaignKey: string; couponCode: string | null; type: string; amount: string }[];
+        totalAmount: string;
+    } | null;
     /** Every line, priced. */
     lines: CheckoutQuoteLineView[];
     /** The basket as a whole: what the single PaymentIntent will charge. */

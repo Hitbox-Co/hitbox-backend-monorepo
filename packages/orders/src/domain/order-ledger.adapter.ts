@@ -1,5 +1,6 @@
 import { Prisma } from '@hitbox/database';
 import type { OrderWriteRepository } from '../repository/order-write.repository';
+import { itemDiscountOf, netUnitPrice, shippingWaivedOf } from './line-discount';
 
 /**
  * Orders' side of the two ports other modules define over it.
@@ -29,6 +30,7 @@ export class OrderLedgerAdapter {
         shippingAddressId?: string | null;
         billingAddressId?: string | null;
         clientRequestKey?: string | null;
+        couponCode?: string | null;
     }) {
         const placed = await this.orders.placeOrder({
             buyerId: input.buyerId,
@@ -43,6 +45,7 @@ export class OrderLedgerAdapter {
             shippingAddressId: input.shippingAddressId ?? null,
             billingAddressId: input.billingAddressId ?? null,
             clientRequestKey: input.clientRequestKey ?? null,
+            couponCode: input.couponCode ?? null,
             now: new Date(),
         });
 
@@ -197,6 +200,7 @@ export class OrderLedgerAdapter {
         lines: { productId: string; variantId: string | null; quantity: number }[];
         marketId: string | null;
         clientRequestKey?: string | null;
+        couponCode?: string | null;
     }) {
         return this.orders.findOpenCheckout(input);
     }
@@ -239,7 +243,8 @@ export class OrderRevenueAdapter {
             collectionId: line.drop.collectionId,
             artistId: line.drop.artistId,
             marketId: order.marketId,
-            grossRevenue: line.unitPrice.toFixed(2),
+            // What the buyer paid for this unit: the discount, if any, comes off the artist's royalty base.
+            grossRevenue: netUnitPrice(line).toFixed(2),
             costOfGoods: row?.costOfGoods ? row.costOfGoods.toFixed(2) : null,
             currency: order.currency,
             quantity: 1,
@@ -398,17 +403,26 @@ export class OrderInvoicingAdapter {
             amount: order.amount.toFixed(2),
             // Every line of the order. A legacy order with no line rows yields none,
             // and the invoice falls back to the single-item fields above.
-            lines: order.lines.map((line) => ({
-                productId: line.productId,
-                // An invoice line has room for one unit; several are described by the quantity.
-                skuId: line.units.length === 1 ? (line.units[0]?.skuId ?? null) : null,
-                productName: line.drop.name,
-                quantity: line.quantity,
-                unitPrice: line.unitPrice.toFixed(2),
-                // The tax frozen at checkout. Absent on orders placed without a snapshot.
-                tax: taxSnapshotOf(line),
-                shippingAmount: line.shippingAmount.toFixed(2),
-            })),
+            lines: order.lines.map((line) => {
+                const itemDiscount = itemDiscountOf(line);
+                const discounted = itemDiscount.gt(0);
+                return {
+                    productId: line.productId,
+                    // An invoice line has room for one unit; several are described by the quantity.
+                    skuId: line.units.length === 1 ? (line.units[0]?.skuId ?? null) : null,
+                    // A discounted line is invoiced at what was paid. An unequal split of that over several
+                    // units has no exact unit price, so it is one line for the quantity, named as such.
+                    productName: discounted && line.quantity > 1
+                        ? `${line.drop.name} x ${line.quantity} (discount applied)`
+                        : discounted ? `${line.drop.name} (discount applied)` : line.drop.name,
+                    quantity: discounted ? 1 : line.quantity,
+                    unitPrice: discounted ? line.subtotal.minus(itemDiscount).toFixed(2) : line.unitPrice.toFixed(2),
+                    // The tax frozen at checkout. Absent on orders placed without a snapshot.
+                    tax: taxSnapshotOf(line),
+                    // Shipping the buyer was not charged (free-shipping offers) is not invoiced.
+                    shippingAmount: line.shippingAmount.minus(shippingWaivedOf(line)).toFixed(2),
+                };
+            }),
             currency: order.currency,
             status: order.status,
             placedAt: order.placedAt,

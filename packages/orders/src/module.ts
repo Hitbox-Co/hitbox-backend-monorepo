@@ -38,6 +38,7 @@ import { ShippingConfigRepository } from './repository/shipping-config.repositor
 import { ShippingConfigService } from './service/shipping-config.service';
 import { CartController } from './controller/cart.controller';
 import type { ICartCatalog } from './domain/interfaces/cart-catalog.interface';
+import type { IDiscountPricing } from './domain/interfaces/discount-pricing.interface';
 import type { ILineTaxQuoter } from './domain/interfaces/line-tax.interface';
 import { CartRepository } from './repository/cart.repository';
 import { CartService } from './service/cart.service';
@@ -83,6 +84,8 @@ export interface OrdersModuleDeps {
      * the invoice resolves the rate when it is issued, as before.
      */
     lineTax?: ILineTaxQuoter;
+    /** The discounts module: prices coupons and keeps a coupon's life in step with the order. */
+    discounts?: IDiscountPricing;
 }
 
 /** The claim event orders links back to the order. Matches @hitbox/claims. */
@@ -128,7 +131,7 @@ export interface OrdersModule {
 export function createOrdersModule(deps: OrdersModuleDeps): OrdersModule {
     const logger = createModuleLogger(ORDERS_MODULE);
     const orders = new OrderRepository(deps.prisma);
-    const writes = new OrderWriteRepository(deps.prisma, { lineTax: deps.lineTax });
+    const writes = new OrderWriteRepository(deps.prisma, { lineTax: deps.lineTax, discounts: deps.discounts });
     const service = new OrderService({
         orders, writes, audit: deps.audit, eventBus: deps.eventBus, logger,
         returnWindowDays: deps.returnWindowDays ?? 10,

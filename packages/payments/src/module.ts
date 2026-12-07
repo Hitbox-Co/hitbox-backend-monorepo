@@ -27,6 +27,7 @@ import type {
     IRoyaltyReversal,
 } from './domain/interfaces/finance-postings.interface';
 import type { IAddressBook, ITaxEstimator } from './domain/interfaces/checkout-support.interface';
+import type { IDiscountPreview } from './domain/interfaces/discount-preview.interface';
 import type { IOrderLedger } from './domain/interfaces/order-ledger.interface';
 import type { IPaymentGateway } from './domain/interfaces/payment-gateway.interface';
 import type { IReturnEvidenceMedia } from './domain/interfaces/return-evidence.interface';
@@ -76,6 +77,8 @@ export interface PaymentsModuleDeps {
      * rule. Optional only so unit tests can omit it.
      */
     tax?: ITaxEstimator | undefined;
+    /** Shows what a coupon takes off in the checkout quote. */
+    discounts?: IDiscountPreview | undefined;
     /**
      * Allow one order to hold several lines or units (MULTI_ITEM_CHECKOUT_ENABLED).
      * Off until packing, shipping and claims work unit by unit (phase 4).
@@ -160,6 +163,7 @@ export function createPaymentsModule(deps: PaymentsModuleDeps): PaymentsModule {
         holdSeconds: deps.holdSeconds ?? 900,
         addresses: deps.addresses,
         tax: deps.tax,
+        discounts: deps.discounts,
         multiItemEnabled: deps.multiItemEnabled,
     });
 
@@ -250,6 +254,20 @@ export function createPaymentsModule(deps: PaymentsModuleDeps): PaymentsModule {
                     keyGenerator: (req) => `user:${deps.resolveBuyer(req) ?? 'anonymous'}`,
                 }),
                 controller.quoteCheckout,
+            );
+            // Testing a code is the brute-force surface of any coupon system: tight per-user and
+            // per-IP budgets (docs/orders/discounts-design.md R10).
+            router.post(
+                '/coupons/validate',
+                canBuy(),
+                createRateLimiter({ windowMs: 60_000, max: 30, prefix: 'coupon-validate-ip' }),
+                createRateLimiter({
+                    windowMs: 60_000,
+                    max: 10,
+                    prefix: 'coupon-validate-user',
+                    keyGenerator: (req) => `user:${deps.resolveBuyer(req) ?? 'anonymous'}`,
+                }),
+                controller.validateCoupon,
             );
             router.post(
                 '/checkout',

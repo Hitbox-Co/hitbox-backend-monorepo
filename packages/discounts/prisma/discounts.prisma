@@ -1,0 +1,199 @@
+// Centralized discounts and coupons. References to User / Order / OrderLine / Drop are
+// plain uuid columns (no Prisma relation): discounts reads orders through a port and an
+// order must never be blocked by, or cascade into, a discount row.
+
+enum DiscountType {
+  PERCENTAGE
+  FIXED_AMOUNT
+  FREE_SHIPPING
+}
+
+enum DiscountScope {
+  ORDER
+  PRODUCT
+}
+
+enum DiscountStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  ARCHIVED
+}
+
+enum DiscountTargetKind {
+  PRODUCT
+  COLLECTION
+  ARTIST
+  CATEGORY
+}
+
+enum DiscountTargetMode {
+  INCLUDE
+  EXCLUDE
+}
+
+enum CouponReservationStatus {
+  RESERVED
+  REDEEMED
+  RELEASED
+}
+
+model Discount {
+  id                String         @id @db.Uuid
+  publicCode        String?        @unique @db.VarChar(32)
+  /// Unique, human-chosen campaign name (e.g. DIWALI-2026). Not the buyer-facing code.
+  campaignKey       String         @unique
+  name              String
+  description       String?
+  type              DiscountType
+  scope             DiscountScope  @default(ORDER)
+  /// PERCENTAGE: basis points (1000 = 10.00%). FIXED_AMOUNT: unused, see DiscountMarket.
+  percentBps        Int?
+  /// Cap on the discount, in minor units of the order currency. Null = no cap.
+  maxDiscountMinor  Int?
+  /// Smallest eligible subtotal (before discount), minor units. Null = none.
+  minOrderMinor     Int?
+  status            DiscountStatus @default(DRAFT)
+  startsAt          DateTime?
+  endsAt            DateTime?
+  firstOrderOnly    Boolean        @default(false)
+  newUserOnly       Boolean        @default(false)
+  newUserWindowDays Int            @default(30)
+  /// May be applied together with a coupon code (see docs/orders/discounts-design.md R11).
+  combinable        Boolean        @default(false)
+  /// Applied automatically, without a code.
+  isAutomatic       Boolean        @default(false)
+  /// Higher is applied first among automatic discounts.
+  priority          Int            @default(0)
+  /// Total redemptions across all codes. Null = unlimited.
+  maxRedemptions    Int?
+  maxPerUser        Int?
+  createdBy         String?        @db.Uuid
+  createdAt         DateTime
+  updatedAt         DateTime
+  archivedAt        DateTime?
+
+  targets     DiscountTarget[]
+  markets     DiscountMarket[]
+  coupons     Coupon[]
+  orderUsages OrderDiscount[]
+
+  @@index([status, startsAt, endsAt])
+  @@index([isAutomatic, status])
+}
+
+model DiscountTarget {
+  id         String             @id @db.Uuid
+  discountId String             @db.Uuid
+  discount   Discount           @relation(fields: [discountId], references: [id], onDelete: Cascade)
+  kind       DiscountTargetKind
+  mode       DiscountTargetMode @default(INCLUDE)
+  /// A drop id, collection id or artist id; for CATEGORY the category text.
+  targetRef  String
+
+  @@unique([discountId, kind, mode, targetRef])
+  @@index([kind, targetRef])
+}
+
+/// Per-market rule. A discount with no rows applies in every market; with rows only in those.
+model DiscountMarket {
+  id          String   @id @db.Uuid
+  discountId  String   @db.Uuid
+  discount    Discount @relation(fields: [discountId], references: [id], onDelete: Cascade)
+  marketId    String   @db.Uuid
+  /// Needed for FIXED_AMOUNT: the amount off in minor units of this market's currency.
+  fixedMinor  Int?
+  currency    Currency?
+
+  @@unique([discountId, marketId])
+}
+
+model Coupon {
+  id             String    @id @db.Uuid
+  publicCode     String?   @unique @db.VarChar(32)
+  discountId     String    @db.Uuid
+  discount       Discount  @relation(fields: [discountId], references: [id], onDelete: Cascade)
+  /// Buyer-typed code, stored upper-case.
+  code           String    @unique
+  isActive       Boolean   @default(true)
+  maxRedemptions Int?
+  maxPerUser     Int?
+  /// When set, only this user can use the code.
+  assignedUserId String?   @db.Uuid
+  expiresAt      DateTime?
+  redeemedCount  Int       @default(0)
+  reservedCount  Int       @default(0)
+  createdAt      DateTime
+  updatedAt      DateTime
+
+  reservations CouponReservation[]
+
+  @@index([discountId])
+  @@index([assignedUserId])
+}
+
+/// One per (coupon, order): the unique key IS the idempotency key for reserve/redeem/release.
+model CouponReservation {
+  id         String                  @id @db.Uuid
+  couponId   String                  @db.Uuid
+  coupon     Coupon                  @relation(fields: [couponId], references: [id])
+  orderId    String                  @db.Uuid
+  userId     String                  @db.Uuid
+  status     CouponReservationStatus @default(RESERVED)
+  /// Minor units taken off by this coupon on the order.
+  amountMinor Int
+  reservedAt DateTime
+  expiresAt  DateTime
+  redeemedAt DateTime?
+  releasedAt DateTime?
+  releaseReason String?
+
+  @@unique([couponId, orderId])
+  @@index([couponId, userId, status])
+  @@index([orderId])
+  @@index([status, expiresAt])
+}
+
+/// What was applied to an order, frozen at placement.
+model OrderDiscount {
+  id          String   @id @db.Uuid
+  orderId     String   @db.Uuid
+  discountId  String   @db.Uuid
+  discount    Discount @relation(fields: [discountId], references: [id])
+  couponId    String?  @db.Uuid
+  couponCode  String?
+  campaignKey String
+  type        DiscountType
+  /// Percent basis points or fixed minor units, as configured at the time.
+  appliedValue Int?
+  amountMinor Int
+  currency    Currency
+  /// Free-shipping part of amountMinor, minor units.
+  shippingAmountMinor Int @default(0)
+  createdAt   DateTime
+
+  lines OrderLineDiscount[]
+
+  @@unique([orderId, discountId])
+  @@index([discountId])
+  @@index([orderId])
+}
+
+model OrderLineDiscount {
+  id              String        @id @db.Uuid
+  orderDiscountId String        @db.Uuid
+  orderDiscount   OrderDiscount @relation(fields: [orderDiscountId], references: [id], onDelete: Cascade)
+  orderLineId     String        @db.Uuid
+  amountMinor     Int
+
+  @@unique([orderDiscountId, orderLineId])
+  @@index([orderLineId])
+}
+
+/// The coupon a buyer has applied to their cart. One per user; revalidated at every step.
+model CartCoupon {
+  id        String   @id @db.Uuid
+  userId    String   @unique @db.Uuid
+  code      String
+  appliedAt DateTime
+}

@@ -41,6 +41,12 @@ export interface ApiRouters {
     markets: Router;
     /** Order list, full detail with SKU units, and status transitions. */
     adminOrders: Router;
+    /** Staff: discounts, coupon codes and their redemptions. */
+    adminDiscounts: Router;
+    /** Buyer: the coupon on their cart (apply, show, remove). */
+    cartCoupon: Router;
+    /** Buyer: GET /coupons/available. */
+    coupons: Router;
     /** A buyer's own order tracking — docs/orders/order-history-and-shipments.md. */
     orders: Router;
     /** Release approval queue: review, decide, compliance sign-off. */
@@ -138,6 +144,9 @@ export function buildRoutes(routers: ApiRouters): Router {
     api.use('/marketplace', routers.marketplace);
     api.use('/wishlist', routers.wishlist);
     api.use('/follows', routers.follows);
+    // Before '/cart' so "coupon" is never read as a cart item id.
+    api.use('/cart/coupon', routers.cartCoupon);
+    api.use('/coupons', routers.coupons);
     api.use('/cart', routers.cart);
     api.use('/collections', routers.collections);
     api.use('/claims', routers.claims);
@@ -157,6 +166,7 @@ export function buildRoutes(routers: ApiRouters): Router {
     api.use('/admin/media', routers.adminMedia);
     api.use('/admin/markets', routers.adminMarkets);
     api.use('/admin/orders', routers.adminOrders);
+    api.use('/admin/discounts', routers.adminDiscounts);
     api.use('/admin/payments', routers.adminPayments);
     api.use('/admin/finance', routers.adminFinance);
     api.use('/admin/tax', routers.adminTax);

@@ -29,6 +29,8 @@ export interface PlaceOrderInput {
     billingAddressId?: string | null;
     /** Optional client Idempotency-Key, unique per buyer: a replay returns the same order. */
     clientRequestKey?: string | null;
+    /** A coupon code the buyer entered; the order module validates and applies it. */
+    couponCode?: string | null;
 }
 
 export interface PlacedOrderLine {
@@ -240,6 +242,7 @@ export interface IOrderLedger {
         lines: { productId: string; variantId: string | null; quantity: number }[];
         marketId: string | null;
         clientRequestKey?: string | null;
+        couponCode?: string | null;
     }): Promise<string | null>;
 
     /** Releases every hold that has passed its expiry. Returns how many. */

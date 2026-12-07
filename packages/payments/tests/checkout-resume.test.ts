@@ -83,6 +83,7 @@ describe('CheckoutService.checkout — repeated checkout', () => {
             lines: [{ productId: 'p1', variantId: null, quantity: 1 }],
             marketId: null,
             clientRequestKey: null,
+            couponCode: null,
         });
         expect(orders.placeOrder).not.toHaveBeenCalled();
         expect(view).toMatchObject({ orderId: 'o1', clientToken: 'pi_1_secret' });

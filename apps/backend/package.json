@@ -29,6 +29,7 @@
     "@hitbox/finance": "workspace:*",
     "@hitbox/leads": "workspace:*",
     "@hitbox/marketplace": "workspace:*",
+    "@hitbox/discounts": "workspace:*",
     "@hitbox/markets": "workspace:*",
     "@hitbox/media": "workspace:*",
     "@hitbox/orders": "workspace:*",

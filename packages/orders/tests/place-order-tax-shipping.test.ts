@@ -234,7 +234,7 @@ describe('placeOrder: shipping is worked out per line and added on top', () => {
         const order = committed.orders[0];
         expect(order.subtotalAmount.toFixed(2)).toBe('4000.00');
         expect(order.shippingAmount.toFixed(2)).toBe('160.00');
-        expect(order.discountAmount).toBeUndefined(); // no discount engine: left at the column default
+        expect(order.discountAmount.toFixed(2)).toBe('0.00'); // no discounts wired: nothing taken off
         expect(order.amount.toFixed(2)).toBe('4160.00');
         expect(placed.amount.toFixed(2)).toBe('4160.00');
         expect(placed.lines.map((l) => l.shippingAmount)).toHaveLength(2);
