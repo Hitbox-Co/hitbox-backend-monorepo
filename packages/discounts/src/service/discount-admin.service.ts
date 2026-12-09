@@ -121,6 +121,7 @@ export class DiscountAdminService {
             maxRedemptions: dto.maxRedemptions ?? null,
             maxPerUser: dto.maxPerUser ?? null,
             assignedUserId: dto.assignedUserId ?? null,
+            isPublic: dto.isPublic ?? false,
             expiresAt: dto.expiresAt ?? null,
         });
         await this.audit(DISCOUNT_AUDIT_EVENTS.COUPON_CREATE, actorId, 'Discount', discountId, null, { created, sample: codes.slice(0, 5) } as never);
@@ -185,12 +186,12 @@ function discountView(d: DiscountRow) {
 
 function couponView(c: {
     id: string; discountId: string; code: string; isActive: boolean; maxRedemptions: number | null;
-    maxPerUser: number | null; assignedUserId: string | null; expiresAt: Date | null;
+    maxPerUser: number | null; assignedUserId: string | null; isPublic: boolean; expiresAt: Date | null;
     redeemedCount: number; reservedCount: number; createdAt: Date;
 }) {
     return {
         id: c.id, discountId: c.discountId, code: c.code, isActive: c.isActive,
         maxRedemptions: c.maxRedemptions, maxPerUser: c.maxPerUser, assignedUserId: c.assignedUserId,
-        expiresAt: c.expiresAt, redeemedCount: c.redeemedCount, reservedCount: c.reservedCount, createdAt: c.createdAt,
+        isPublic: c.isPublic, expiresAt: c.expiresAt, redeemedCount: c.redeemedCount, reservedCount: c.reservedCount, createdAt: c.createdAt,
     };
 }

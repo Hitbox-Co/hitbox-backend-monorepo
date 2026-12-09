@@ -40,7 +40,7 @@ export interface DiscountsModule {
     createRouter(requireAuth: RequestHandler): Router;
     /** Buyer: `/cart/coupon` (apply, show, remove). */
     createCartCouponRouter(requireAuth: RequestHandler): Router;
-    /** Buyer: `/coupons/available`. */
+    /** Buyer: `/coupons?marketId=` (pick from), `/coupons/available` (assigned to them). */
     createCouponsRouter(requireAuth: RequestHandler): Router;
 }
 
@@ -99,6 +99,7 @@ export function createDiscountsModule(deps: DiscountsModuleDeps): DiscountsModul
         createCouponsRouter(requireAuth) {
             const router = Router();
             router.use(requireAuth);
+            router.get('/', cart.forMarket);
             router.get('/available', cart.available);
             return router;
         },

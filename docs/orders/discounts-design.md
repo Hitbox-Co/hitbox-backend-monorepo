@@ -215,8 +215,7 @@ Staff (`/api/v1/admin/discounts`, platform-wide, `discount:read` / `discount:man
 | GET | `/discounts/summary`, `/discounts/export` | Dashboard numbers and CSV |
 
 Buyer (`/api/v1`): `POST /coupons/validate`, `POST /cart/coupon` (apply) and `DELETE /cart/coupon` (remove),
-`GET /coupons/available` (only codes **assigned to that user** and automatic discounts that currently apply;
-public codes are never listed). Cart, quote and checkout responses gain `discount` (code, name, total) and
+`GET /coupons/available` (only codes **assigned to that user**), `GET /coupons?marketId=` (codes marked `isPublic` plus assigned ones, per market). Cart, quote and checkout responses gain `discount` (code, name, total) and
 per-line `discountAmount` / `netAmount`. The existing `POST /checkout` and `/checkout/quote` accept an optional
 `couponCode` (a convenience; the cart-applied coupon is the normal path).
 
@@ -303,7 +302,8 @@ Buyer:
 | POST | `/checkout/quote` | Now accepts `couponCode`; returns `discount`, per-line `discountAmount`, `totals.discountAmount` |
 | POST | `/checkout` | Now accepts `couponCode`; validated again, authoritatively, in `placeOrder` |
 | GET / PUT (or POST) / DELETE | `/cart/coupon` | Show / apply / remove the coupon on the buyer's cart. Apply checks only what does not depend on the basket (exists, is theirs, live, usage left) |
-| GET | `/coupons/available` | Codes **assigned to the buyer** that are still usable. Public codes are never listed |
+| GET | `/coupons/available` | Codes **assigned to the buyer** that are still usable |
+| GET | `/coupons?marketId=<uuid>` | The picker for the app: codes an admin marked `isPublic` plus those assigned to the buyer, live (started, not expired, active, usage left) and valid in that market. Each item: `code, name, description, type, scope, percentBps, fixedMinor, currency, maxDiscountMinor, minOrderMinor, firstOrderOnly, newUserOnly, assignedToYou, expiresAt`. Basket rules are shown, not enforced; the app still applies via `/cart/coupon`. Codes with `isPublic = false` are never listed |
 
 The stored cart coupon is for the app to show and re-check; **the app sends the code explicitly** in
 `/checkout/quote` and `/checkout`, so the amount is always computed server-side from the live rules.

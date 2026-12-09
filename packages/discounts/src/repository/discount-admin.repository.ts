@@ -123,7 +123,7 @@ export class DiscountAdminRepository {
     async createCoupons(
         discountId: string,
         codes: string[],
-        limits: { maxRedemptions: number | null; maxPerUser: number | null; assignedUserId: string | null; expiresAt: Date | null },
+        limits: { maxRedemptions: number | null; maxPerUser: number | null; assignedUserId: string | null; isPublic: boolean; expiresAt: Date | null },
     ): Promise<number> {
         const now = new Date();
         const result = await this.prisma.coupon.createMany({

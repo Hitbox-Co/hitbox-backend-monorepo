@@ -120,6 +120,8 @@ model Coupon {
   maxPerUser     Int?
   /// When set, only this user can use the code.
   assignedUserId String?   @db.Uuid
+  /// Listed to every buyer in the discount's markets (GET /coupons). Off = only usable by whoever knows the code.
+  isPublic       Boolean   @default(false)
   expiresAt      DateTime?
   redeemedCount  Int       @default(0)
   reservedCount  Int       @default(0)

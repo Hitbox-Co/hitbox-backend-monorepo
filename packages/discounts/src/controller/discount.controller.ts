@@ -8,6 +8,7 @@ import {
     idParamSchema,
     listCouponsQuerySchema,
     listDiscountsQuerySchema,
+    listMarketCouponsQuerySchema,
     listRedemptionsQuerySchema,
     updateCouponSchema,
     updateDiscountSchema,
@@ -107,5 +108,11 @@ export class CartCouponController {
 
     available: RequestHandler = asyncHandler(async (req, res) => {
         res.json({ data: await this.service.available(this.buyer(req)) });
+    });
+
+    /** Coupons the buyer can pick from in a market: public ones plus those assigned to them. */
+    forMarket: RequestHandler = asyncHandler(async (req, res) => {
+        const { marketId } = listMarketCouponsQuerySchema.parse(req.query);
+        res.json({ data: await this.service.listForMarket(this.buyer(req), marketId) });
     });
 }

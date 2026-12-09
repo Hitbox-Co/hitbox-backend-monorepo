@@ -106,6 +106,8 @@ const couponLimits = {
     maxRedemptions: z.number().int().min(1).nullable().optional(),
     maxPerUser: z.number().int().min(1).nullable().optional(),
     assignedUserId: uuid.nullable().optional(),
+    /** Show the code to every buyer in the discount's markets (GET /coupons). Ignored when assigned to a user. */
+    isPublic: z.boolean().optional(),
     expiresAt: z.coerce.date().nullable().optional(),
 };
 
@@ -150,3 +152,6 @@ export const listRedemptionsQuerySchema = z.object({
 });
 
 export const cartCouponSchema = z.object({ code: z.string().trim().min(1).max(64) });
+
+/** Buyer's coupon list: the market the app is shopping in. */
+export const listMarketCouponsQuerySchema = z.object({ marketId: uuid });

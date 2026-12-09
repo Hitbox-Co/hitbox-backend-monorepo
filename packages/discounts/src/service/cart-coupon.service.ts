@@ -4,6 +4,9 @@ import type { CouponErrorCode } from '../domain/errors';
 import type { DiscountRepository } from '../repository/discount.repository';
 import { couponError } from './discount-pricing.service';
 
+/** Upper bound on the list a buyer sees at once. */
+const MARKET_COUPONS_MAX = 100;
+
 /**
  * The coupon a buyer has put on their cart. Storing it only checks what does not depend on the
  * basket (code exists, is theirs, is live); the basket-dependent rules (minimum, targets, market)
@@ -17,6 +20,22 @@ export class CartCouponService {
     private async problem(code: string, userId: string, now: Date): Promise<CouponErrorCode | null> {
         const coupon = await this.repo.findCouponByCode(code);
         if (!coupon) return E.INVALID_COUPON;
+        return this.problemFor(coupon, userId, now);
+    }
+
+    private async problemFor(
+        coupon: {
+            id: string;
+            isActive: boolean;
+            assignedUserId: string | null;
+            expiresAt: Date | null;
+            maxRedemptions: number | null;
+            maxPerUser: number | null;
+            discount: { status: string; startsAt: Date | null; endsAt: Date | null };
+        },
+        userId: string,
+        now: Date,
+    ): Promise<CouponErrorCode | null> {
         if (coupon.assignedUserId && coupon.assignedUserId !== userId) return E.INVALID_COUPON;
         const d = coupon.discount;
         if (d.startsAt && now < d.startsAt) return E.COUPON_NOT_STARTED;
@@ -80,6 +99,68 @@ export class CartCouponService {
                     expiresAt: c.expiresAt ?? c.discount.endsAt,
                 });
             }
+        }
+        return out;
+    }
+
+    /**
+     * Codes a buyer can pick from in a market: those the admin made public plus those assigned to
+     * them, live (started, not expired, active, usage left) and valid in `marketId`. A code never
+     * listed here still works when typed. Basket rules (minimum, targets) are shown, not enforced.
+     */
+    async listForMarket(userId: string, marketId: string) {
+        const now = new Date();
+        const rows = await this.repo.client.coupon.findMany({
+            where: {
+                isActive: true,
+                AND: [
+                    { OR: [{ assignedUserId: userId }, { isPublic: true, assignedUserId: null }] },
+                    { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+                    {
+                        discount: {
+                            status: 'ACTIVE',
+                            archivedAt: null,
+                            AND: [
+                                { OR: [{ startsAt: null }, { startsAt: { lte: now } }] },
+                                { OR: [{ endsAt: null }, { endsAt: { gt: now } }] },
+                                // No market rows = every market, except a fixed amount, which needs its market's amount.
+                                {
+                                    OR: [
+                                        { type: { not: 'FIXED_AMOUNT' }, markets: { none: {} } },
+                                        { markets: { some: { marketId } } },
+                                    ],
+                                },
+                            ],
+                        },
+                    },
+                ],
+            },
+            include: { discount: { include: { markets: true } } },
+            orderBy: [{ createdAt: 'desc' }],
+            take: MARKET_COUPONS_MAX,
+        });
+        const out = [];
+        for (const c of rows) {
+            if ((await this.problemFor(c, userId, now)) !== null) continue;
+            const d = c.discount;
+            const market = d.markets.find((m) => m.marketId === marketId);
+            const ends = [c.expiresAt, d.endsAt].filter((x): x is Date => x != null);
+            out.push({
+                code: c.code,
+                name: d.name,
+                description: d.description,
+                type: d.type,
+                scope: d.scope,
+                percentBps: d.percentBps,
+                fixedMinor: d.type === 'FIXED_AMOUNT' ? market?.fixedMinor ?? null : null,
+                currency: market?.currency ?? null,
+                maxDiscountMinor: d.maxDiscountMinor,
+                minOrderMinor: d.minOrderMinor,
+                firstOrderOnly: d.firstOrderOnly,
+                newUserOnly: d.newUserOnly,
+                assignedToYou: c.assignedUserId === userId,
+                expiresAt: ends.length > 0 ? new Date(Math.min(...ends.map((x) => x.getTime()))) : null,
+            });
         }
         return out;
     }
