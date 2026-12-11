@@ -86,7 +86,7 @@ const DAY_MS = 86_400_000;
  *
  * **Accrual happens at the sale.** The artist earns their share when the
  * buyer's payment settles, whether or not the item is ever claimed (product
- * decision; see docs/finance/artist-payouts-and-claim-visibility.md). The
+ * decision; see docs/finance/royalty-lifecycle.md). The
  * trigger is `payments.payment.succeeded`, and the quarterly payout run
  * re-accrues any settled sale whose event was missed. Each entry carries
  * `eligibleAt` = sale + ROYALTY_RETURN_WINDOW_DAYS: it is not paid out until

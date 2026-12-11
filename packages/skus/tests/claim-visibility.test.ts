@@ -10,7 +10,7 @@ import { listSkusQuerySchema } from '../src/dto/sku.dto';
 
 /**
  * Artists must not learn whether their units are claimed
- * (docs/finance/artist-payouts-and-claim-visibility.md, section 3). The
+ * (`isClaimBlind`, @hitbox/shared). The
  * principals are built from the seeded role catalog so a change to the ARTIST
  * grants fails here.
  */

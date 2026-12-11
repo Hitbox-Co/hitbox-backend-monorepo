@@ -3,6 +3,7 @@ import { prisma } from "@hitbox/database";
 import { leadsPrisma } from "@hitbox/leads";
 import { createApp } from "./app";
 import { bootstrap } from "./bootstrap";
+import { createQuarterlyPayoutTrigger } from "./jobs/quarterly-payout-trigger";
 
 const bootstrapped = bootstrap();
 const app = createApp(bootstrapped);
@@ -46,6 +47,24 @@ if (env.CHECKOUT_SWEEP_INTERVAL_SECONDS > 0) {
             });
     }, env.CHECKOUT_SWEEP_INTERVAL_SECONDS * 1000);
     checkoutSweep.unref();
+}
+
+// The quarterly royalty payout (docs/finance/royalty-lifecycle.md): checks
+// hourly, and in the first week of each quarter runs the payout for the quarter
+// that just ended — once per process. It only creates the payout batches;
+// approving and paying them stay with finance. Safe on every instance and on
+// restart: one live batch per payee, currency and quarter.
+// ROYALTY_PAYOUT_CHECK_INTERVAL_SECONDS=0 turns this off in favour of an
+// external cron running `jobs:royalty-quarterly-payout`.
+if (env.ROYALTY_PAYOUT_CHECK_INTERVAL_SECONDS > 0) {
+    const payoutTrigger = createQuarterlyPayoutTrigger({
+        run: (input) => bootstrapped.runQuarterlyPayouts(input),
+        logger,
+    });
+    const runPayoutCheck = () => void payoutTrigger.tick();
+    // First check shortly after boot, so a deploy on day 1 does not wait an hour.
+    setTimeout(runPayoutCheck, 30_000).unref();
+    setInterval(runPayoutCheck, env.ROYALTY_PAYOUT_CHECK_INTERVAL_SECONDS * 1000).unref();
 }
 
 function shutdown(signal: string): void {

@@ -5,7 +5,7 @@ import { buildProductDetailAccess } from '../src/domain/product-access';
 
 /**
  * GET /admin/products/:id must not tell an artist whether their units are
- * claimed (docs/finance/artist-payouts-and-claim-visibility.md, section 3).
+ * claimed (`isClaimBlind`, @hitbox/shared).
  * Grants come from the seeded role catalog, so a change to ARTIST fails here.
  */
 

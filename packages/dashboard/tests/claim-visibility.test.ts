@@ -6,7 +6,7 @@ import type { DashboardPrincipal } from '../src/domain/dashboard-access';
 
 /**
  * GET /admin/dashboard must not tell an artist whether their units are claimed
- * (docs/finance/artist-payouts-and-claim-visibility.md, section 3).
+ * (`isClaimBlind`, @hitbox/shared).
  */
 
 const ORG = '11111111-1111-4111-8111-111111111111';

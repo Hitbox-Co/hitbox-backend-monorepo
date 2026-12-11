@@ -242,6 +242,14 @@ const envSchema = z.object({
      * deployment that runs `pnpm jobs:checkout-sweep` from an external cron.
      */
     CHECKOUT_SWEEP_INTERVAL_SECONDS: z.coerce.number().int().nonnegative().default(60),
+    /**
+     * How often the server checks whether a quarter has ended and the royalty
+     * payout for it should run (apps/backend/src/jobs/quarterly-payout-trigger.ts).
+     * It runs once, in the first week of each quarter, for the quarter that just
+     * ended. 0 turns the in-process timer off — for a deployment that runs
+     * `pnpm jobs:royalty-quarterly-payout` from an external cron.
+     */
+    ROYALTY_PAYOUT_CHECK_INTERVAL_SECONDS: z.coerce.number().int().nonnegative().default(3600),
 });
 
 export type Env = z.infer<typeof envSchema>;

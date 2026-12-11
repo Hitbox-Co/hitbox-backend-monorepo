@@ -169,7 +169,7 @@ the screen can replace its state with `data`.
 | `items[].title` | Your title, or the file name if you didn't give one |
 
 There is no `unlockedCount` here: unlocks follow claims, and the artist never
-sees claim status ([design](../finance/artist-payouts-and-claim-visibility.md)).
+sees claim status.
 The HitBox admin view ([admin-rewards-api.md](admin-rewards-api.md)) keeps it.
 
 ### 3.2 `PUT …/reward`

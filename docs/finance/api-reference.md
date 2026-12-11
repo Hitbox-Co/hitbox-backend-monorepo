@@ -155,7 +155,7 @@ in this module an artist can write to.
 
 > Since December 2026 an artist's views never show claim status, the money side
 > of a return, a deduction or a negative figure. They show the **number** of
-> returns. See [artist-payouts-and-claim-visibility.md](artist-payouts-and-claim-visibility.md).
+> returns. See [royalty-lifecycle.md](royalty-lifecycle.md).
 
 ### `GET /admin/finance/balances`
 What they have earned, are owed, and have been paid, per currency — and whether

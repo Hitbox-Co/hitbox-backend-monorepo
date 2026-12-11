@@ -42,7 +42,7 @@
  *   RoyaltyLedgerEntry   one per (claimed unit, rule, payee). Demo history: it
  *                        dates each entry at the claim, as the ledger did before
  *                        royalties moved to the sale (see
- *                        docs/finance/artist-payouts-and-claim-visibility.md).
+ *                        docs/finance/royalty-lifecycle.md).
  *                        The live code accrues every sold unit at the sale.
  *   RoyaltyPayout        batches across all five lifecycle states
  *   AdjustmentEntry      refund reversals, a clawback, and manual corrections

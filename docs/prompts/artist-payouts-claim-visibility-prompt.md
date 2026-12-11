@@ -1,7 +1,7 @@
 # Prompt: client changes for artist payouts and claim visibility
 
 Paste this into the admin dashboard repo and the mobile app repo sessions. Backend reference:
-`docs/finance/artist-payouts-and-claim-visibility.md` (section 7) and `docs/finance/api-reference.md`.
+`docs/finance/royalty-lifecycle.md` and `docs/finance/api-reference.md`.
 
 ---
 

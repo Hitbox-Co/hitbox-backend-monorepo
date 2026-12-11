@@ -36,7 +36,7 @@ export interface ArtistDropContentView {
     itemCounts: ItemCounts;
     // No `holders` (buyers who own a unit that opens it): it is claim-derived,
     // and for a one-serial tier it says whether that serial is claimed.
-    // Artists never see claim status (docs/finance/artist-payouts-and-claim-visibility.md).
+    // Artists never see claim status.
     /** Buyers who have opened it at least once. */
     openedBy: number;
     moderation: RewardModerationView;

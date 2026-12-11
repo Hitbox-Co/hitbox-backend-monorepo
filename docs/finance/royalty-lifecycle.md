@@ -9,8 +9,7 @@ This document follows one collectible from purchase to the artist's payout, thro
 > **Changed in December 2026.** Royalties used to accrue only when the buyer tapped the tag (the
 > claim), and payouts were a manual threshold sweep. The artist now earns their share at the
 > sale, payouts are quarterly, and a sale is paid only after its 30-day return window has closed.
-> The decision and the rules are in
-> [artist-payouts-and-claim-visibility.md](artist-payouts-and-claim-visibility.md).
+> The rules are below.
 
 ## The rules
 
@@ -91,8 +90,16 @@ paid in a later quarter once the return is rejected or completed.
 
 ## Quarter end: the payout run
 
-`pnpm jobs:royalty-quarterly-payout` runs on day 1 of each quarter
-(`apps/backend/scripts/royalty-quarterly-payout.ts` → `FinanceModule.quarterly.run`):
+The server runs it itself (`apps/backend/src/jobs/quarterly-payout-trigger.ts`, started from
+`server.ts`). It checks every hour (`ROYALTY_PAYOUT_CHECK_INTERVAL_SECONDS`, default 3600), and
+in the first 7 days of each quarter runs the payout for the quarter that just ended, once per
+process. A failed run retries on the next check. Several instances or a restart are safe: a
+second run pays nothing. The in-server run's catch-up looks back two quarters only.
+
+Set `ROYALTY_PAYOUT_CHECK_INTERVAL_SECONDS=0` to turn it off and use an external cron instead.
+`pnpm jobs:royalty-quarterly-payout` (`apps/backend/scripts/royalty-quarterly-payout.ts`) runs the
+same thing by hand, with `--quarter` and `--dry-run`. Its catch-up checks every settled order, so
+use it for the one-off backfill of older orders. Both call `FinanceModule.quarterly.run`:
 
 1. **Catch-up accrual.** Every settled order paid before the cutoff goes through `accrueForOrder`,
    which is idempotent. This picks up a missed event, and on the first run it accrues orders that were

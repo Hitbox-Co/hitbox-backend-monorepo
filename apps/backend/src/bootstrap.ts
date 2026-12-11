@@ -73,7 +73,7 @@ export interface Bootstrapped {
      * catch-up accrual for settled sales, then one batch per payee for the
      * quarter. Idempotent. Never approves or pays.
      */
-    runQuarterlyPayouts(input?: { quarter?: string; dryRun?: boolean }): ReturnType<FinanceModule['quarterly']['run']>;
+    runQuarterlyPayouts(input?: { quarter?: string; dryRun?: boolean; catchUpFrom?: Date | null }): ReturnType<FinanceModule['quarterly']['run']>;
     /**
      * Subscribes the authorization cache to cross-instance invalidation
      * broadcasts. Until this runs, each process still caches locally but only
@@ -1023,7 +1023,7 @@ export function bootstrap(): Bootstrapped {
         webhookRouter: paymentsModule.createWebhookRouter() ?? webhooksUnavailableRouter(),
         runCheckoutSweep: () => ordersModule.runCheckoutSweep(),
         /** The quarterly artist payout run: catch-up accrual, then the quarter's batches. */
-        runQuarterlyPayouts: (input?: { quarter?: string; dryRun?: boolean }) =>
+        runQuarterlyPayouts: (input?: { quarter?: string; dryRun?: boolean; catchUpFrom?: Date | null }) =>
             financeModule.quarterly.run(input),
         startCaches: () => accessControlModule.startCache(),
         stopCaches: () => accessControlModule.stopCache(),

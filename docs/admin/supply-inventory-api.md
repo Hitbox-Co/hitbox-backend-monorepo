@@ -137,8 +137,7 @@ block is omitted from their metrics rollup.
 
 ¹ The artist's only reporting grant is `reports-dashboards:read:own`, and the
 metrics route names no owner, so the guard refuses it. The rollup carries
-`claimed`/`unclaimed`, which artists are never shown in any case
-([finance/artist-payouts-and-claim-visibility.md](../finance/artist-payouts-and-claim-visibility.md)).
+`claimed`/`unclaimed`, which artists are never shown in any case.
 
 `VENDOR` reaches none of these routes. It books consignments and manifests
 through its own portal, confined to its vendor and its assigned drops —

@@ -274,7 +274,7 @@ export function assertUnitsSelectable(units: LockedUnit[], requested: string[], 
  * remove a unit that is already claimed or owned. Reported by serial number,
  * which is how the artist names units.
  *
- * The artist is claim-blind (docs/finance/artist-payouts-and-claim-visibility.md),
+ * The artist is claim-blind (`isClaimBlind`, @hitbox/shared),
  * so the refusal still blocks the save but says only that the unit cannot be
  * assigned: no claim state, no ownership flag, no unit id. The admin form
  * (`assertUnitsSelectable`, above) keeps the detail.

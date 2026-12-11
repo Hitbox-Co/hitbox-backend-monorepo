@@ -11,7 +11,7 @@
  *   when the buyer's payment settles (`payments.payment.succeeded`), whether or
  *   not the item is ever claimed. It becomes payable once the 30-day return
  *   window has closed, and is paid in the next quarterly batch, net of returns.
- *   See docs/finance/artist-payouts-and-claim-visibility.md.
+ *   See docs/finance/royalty-lifecycle.md.
  *
  *   **Nothing is ever edited or deleted.** A mistake is corrected by posting an
  *   `AdjustmentEntry` that points back at what it corrects, and — if the money

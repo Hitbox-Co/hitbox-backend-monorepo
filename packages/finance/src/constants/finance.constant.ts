@@ -48,7 +48,7 @@ export const ROYALTY_DEFAULT_PAYOUT_THRESHOLD = '500.00' as const;
 
 /**
  * Payout cadence. Payouts are quarterly for every payee (product decision,
- * docs/finance/artist-payouts-and-claim-visibility.md). `RoyaltyRule.payoutFrequency`
+ * docs/finance/royalty-lifecycle.md). `RoyaltyRule.payoutFrequency`
  * is kept on the table for history but is not read.
  */
 export const ROYALTY_DEFAULT_PAYOUT_FREQUENCY = 'QUARTERLY' as const;

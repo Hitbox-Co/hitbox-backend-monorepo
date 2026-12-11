@@ -1,7 +1,7 @@
 /**
  * May this caller see whether collectibles are claimed?
  *
- * Product decision (see docs/finance/artist-payouts-and-claim-visibility.md):
+ * Product decision:
  * an **artist** must not learn how many of their items are claimed or
  * unclaimed, from any response. Staff, brand admins and buyers keep what they
  * see today.

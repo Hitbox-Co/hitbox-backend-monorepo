@@ -6,7 +6,7 @@ import { isClaimBlind } from '@hitbox/shared';
  *
  * Only one question is asked today: may this caller learn whether units are
  * claimed? An artist (any `brand-artist-record:*:own` grant, no `drop:*:global`)
- * may not — see docs/finance/artist-payouts-and-claim-visibility.md. Staff and
+ * may not (`isClaimBlind`, @hitbox/shared). Staff and
  * brand admins see what they always have.
  */
 export interface ProductDetailAccess {

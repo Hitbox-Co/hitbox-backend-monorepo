@@ -125,7 +125,7 @@ Every response is `{ data: … }`. Each tier comes back as this view:
 | `openedBy` | Buyers who have opened it at least once |
 
 There is no `holders` count: it is derived from claims, and the artist never
-sees claim status ([design](../finance/artist-payouts-and-claim-visibility.md)).
+sees claim status.
 | `moderation` | `{ locked, reason, lockedAt }`. While `locked`, you can't switch it on or restore it (`409 CONTENT_REWARD_MODERATION_LOCKED`). |
 | `createdAt`, `updatedAt` | ISO timestamps |
 

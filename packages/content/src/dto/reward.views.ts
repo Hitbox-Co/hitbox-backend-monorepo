@@ -39,7 +39,7 @@ export interface ArtistRewardView {
     items: RewardItemView[];
     itemCounts: ItemCounts;
     // No `unlockedCount`: unlocks follow claims, and artists never see claim
-    // status (docs/finance/artist-payouts-and-claim-visibility.md). The admin
+    // status. The admin
     // view (`AdminRewardRow`) keeps it.
     /** Released drops a buyer must collect — every one of them. */
     requiredDrops: number;

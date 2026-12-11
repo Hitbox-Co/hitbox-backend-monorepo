@@ -722,8 +722,7 @@ royalties, never platform margin.
 section and no `content.unlocksThisPeriod`. The same rule applies to the
 product detail, SKU and artist content/reward endpoints
 ([sku-api.md](sku-api.md), [admin-console-api.md](admin-console-api.md)).
-Brand admins, brand employees and staff are unaffected
-([design](../finance/artist-payouts-and-claim-visibility.md)).
+Brand admins, brand employees and staff are unaffected.
 
 **Serialized units are gated separately**, and the answers are not the same as
 the dashboard column above: a Drop Manager sees every unit but no NFC tag UID,

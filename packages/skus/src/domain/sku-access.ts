@@ -152,7 +152,6 @@ export interface SkuAccess {
      * told whether a unit is claimed: `claimedStatus`, `byClaimedStatus`, the
      * `claimedStatus`/`hasOwner` filters and the `flagged` edit are withheld,
      * and refusals that depend on the claim state use a generic message.
-     * See docs/finance/artist-payouts-and-claim-visibility.md.
      */
     claimVisible: boolean;
     /**

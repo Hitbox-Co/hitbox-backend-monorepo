@@ -327,7 +327,7 @@ export class DashboardRepository {
      *
      * `salesOnly` (an artist's view): original sale entries that a return has
      * not cancelled, and no ADJUSTMENT rows — an artist never sees a deduction
-     * for a late return or money taken back (docs/finance/artist-payouts-and-claim-visibility.md).
+     * for a late return or money taken back (docs/finance/royalty-lifecycle.md).
      */
     async royaltyTotals(
         period: ResolvedPeriod,

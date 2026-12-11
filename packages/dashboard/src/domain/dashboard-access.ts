@@ -242,8 +242,8 @@ export function requireSection(
  * Is the caller claim-blind for data read through `resource`?
  *
  * An artist (any `brand-artist-record:*:own` grant, no `:global` grant on the
- * resource) must never learn whether their units are claimed — see
- * docs/finance/artist-payouts-and-claim-visibility.md. Brand admins, employees
+ * resource) must never learn whether their units are claimed
+ * (`isClaimBlind`, @hitbox/shared). Brand admins, employees
  * and staff are unaffected. Answered from permission keys, never a role name.
  */
 export function claimBlindFor(
