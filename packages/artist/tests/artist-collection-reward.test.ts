@@ -32,7 +32,7 @@ const DELETED = 'c3333333-3333-4333-8333-333333333333';
 function view(over: Partial<CollectionRewardView> = {}): CollectionRewardView {
     return {
         id: 'r1', collectionId: MINE, name: 'Tour film', description: null, status: 'ON',
-        isActive: true, archivedAt: null, items: [], unlockedCount: 0, requiredDrops: 2, ...over,
+        isActive: true, archivedAt: null, items: [], requiredDrops: 2, ...over,
     };
 }
 

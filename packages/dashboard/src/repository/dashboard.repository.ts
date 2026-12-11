@@ -322,10 +322,17 @@ export class DashboardRepository {
         `);
     }
 
-    /** Royalties owed. ADJUSTMENT rows net against their ORIGINAL. */
+    /**
+     * Royalties owed. ADJUSTMENT rows net against their ORIGINAL.
+     *
+     * `salesOnly` (an artist's view): original sale entries that a return has
+     * not cancelled, and no ADJUSTMENT rows — an artist never sees a deduction
+     * for a late return or money taken back (docs/finance/artist-payouts-and-claim-visibility.md).
+     */
     async royaltyTotals(
         period: ResolvedPeriod,
         orgIds: OrgFilter,
+        options: { salesOnly?: boolean } = {},
     ): Promise<{ currency: Currency; amount: Prisma.Decimal }[]> {
         return this.prisma.$queryRaw(Prisma.sql`
             SELECT rl.currency AS currency, COALESCE(sum(rl.amount), 0) AS amount
@@ -333,8 +340,29 @@ export class DashboardRepository {
             JOIN "Order" o ON o.id = rl."orderId"
             WHERE rl."createdAt" >= ${period.from} AND rl."createdAt" < ${period.to}
               ${orgIds === null ? Prisma.empty : Prisma.sql`AND o."organizationId" = ANY(${orgIds}::uuid[])`}
+              ${options.salesOnly ? Prisma.sql`AND rl."entryType" = 'ORIGINAL' AND rl.status <> 'REVERSED'` : Prisma.empty}
             GROUP BY rl.currency
         `);
+    }
+
+    /**
+     * How many of an artist's sold units came back on a return in the period:
+     * sale royalties cancelled or deducted because of a refund. The artist's
+     * dashboard shows this number, never the money side of a return.
+     */
+    async artistReturnsCount(userId: string, period: ResolvedPeriod): Promise<number> {
+        const rows = await this.prisma.$queryRaw<{ count: bigint }[]>(Prisma.sql`
+            SELECT COUNT(DISTINCT a."targetId") AS count
+            FROM "AdjustmentEntry" a
+            JOIN "RoyaltyLedgerEntry" e ON e.id = a."targetId"
+            JOIN "Artist" ar ON ar.id = e."payeeArtistId"
+            WHERE a."targetType" = 'ROYALTY_LEDGER_ENTRY'
+              AND a."reasonCode" = 'REFUND_REVERSAL'
+              AND e."entryType" = 'ORIGINAL'
+              AND ar."userId" = ${userId}::uuid
+              AND a."createdAt" >= ${period.from} AND a."createdAt" < ${period.to}
+        `);
+        return Number(rows[0]?.count ?? 0);
     }
 
     async paymentCounts(period: ResolvedPeriod, orgIds: OrgFilter) {
@@ -541,13 +569,19 @@ export class DashboardRepository {
     async provenanceSummary(orgIds: OrgFilter) {
         const skuWhere: Prisma.SkuWhereInput =
             orgIds === null ? {} : { drop: { organizationId: { in: orgIds } } };
+        // A case reaches an organization through the unit it is about
+        // (case → sku → drop.organizationId). An org-scoped caller counts only
+        // those; a case naming no unit belongs to no organization and is
+        // counted for unrestricted callers only.
+        const caseWhere: Prisma.SupportCaseWhereInput =
+            orgIds === null ? {} : { sku: { drop: { organizationId: { in: orgIds } } } };
         const [byClaimed, byLifecycle, resaleBlocked, tampered, openCases] = await Promise.all([
             this.prisma.sku.groupBy({ by: ['claimedStatus'], where: skuWhere, _count: { _all: true } }),
             this.prisma.sku.groupBy({ by: ['tagLifecycleState'], where: skuWhere, _count: { _all: true } }),
             this.prisma.sku.count({ where: { ...skuWhere, resaleBlocked: true } }),
             this.prisma.sku.count({ where: { ...skuWhere, tamperStatus: { not: null } } }),
             this.prisma.supportCase.groupBy({
-                by: ['status'], where: {}, _count: { _all: true },
+                by: ['status'], where: caseWhere, _count: { _all: true },
             }),
         ]);
         const claimed: Record<string, number> = {};

@@ -867,7 +867,7 @@ export class RefundService {
         //    price leaves the buyer with the item and its claim.
         let claimRevokedAt: Date | null = null;
         let tagSettled = true;
-        let units: { skuId: string; claimId: string | null }[];
+        let units: { unitId?: string | null; skuId: string; claimId: string | null }[];
         if (reserved) {
             const found = await this.deps.orders.findLineUnits({
                 orderId: refund.orderId,
@@ -932,12 +932,17 @@ export class RefundService {
             description: `Refund: ${refund.reason}`,
         });
 
-        // 6. The artist's royalty. It is accrued per unit, when the buyer taps the tag, so
-        //    it is taken back the same way: the whole order's when it has been refunded
-        //    in full, otherwise only the units this refund takes back. A goodwill refund
-        //    of part of the price takes back no unit, so it leaves the royalty alone,
-        //    and the log says so rather than quietly.
+        // 6. The artist's royalty. It is accrued per unit at the sale, so it is taken
+        //    back the same way: the whole order's when it has been refunded in full,
+        //    otherwise only the units this refund takes back. Not yet paid out, it is
+        //    cancelled; already paid (a late return), finance deducts it from the
+        //    artist's next quarterly payout instead. A goodwill refund of part of the
+        //    price takes back no unit, so it leaves the royalty alone, and the log
+        //    says so rather than quietly.
         const takenBack = units.map((unit) => unit.skuId);
+        const takenBackUnits = units
+            .map((unit) => unit.unitId)
+            .filter((id): id is string => typeof id === 'string');
         if (!reserved || reserved.orderFullyRefunded || takenBack.length > 0) {
             try {
                 await this.deps.royalties.reverseForOrder({
@@ -947,7 +952,9 @@ export class RefundService {
                     actorId: access.userId,
                     refundRequestId: refund.id,
                     correlationId,
-                    ...(reserved && !reserved.orderFullyRefunded ? { skuIds: takenBack } : {}),
+                    ...(reserved && !reserved.orderFullyRefunded
+                        ? { skuIds: takenBack, orderLineUnitIds: takenBackUnits }
+                        : {}),
                 });
             } catch (error) {
                 this.deps.logger.error(

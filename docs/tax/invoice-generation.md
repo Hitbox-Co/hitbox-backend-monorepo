@@ -56,12 +56,11 @@ and the row carries `pdfStorageRef: null` until someone does.
 
 **On `payments.order.settled`.** Not on order placement, and not on claim.
 
-This is the one place `@hitbox/tax` deliberately differs from `@hitbox/finance`,
-and the reason is worth keeping straight:
+Since December 2026 finance accrues the artist's royalty at the same moment:
 
 | | Trigger | Why |
 | --- | --- | --- |
-| Royalty accrual (finance) | `claims.product.claimed` | HitBox has not *earned* anything until the physical item is in the buyer's hands and its tag is tapped |
+| Royalty accrual (finance) | `payments.payment.succeeded` | The artist earns their share at the sale, whether or not the item is ever claimed; it is paid quarterly once the 30-day return window has closed |
 | Invoice (tax) | `payments.order.settled` | Tax is due on the **supply**, which happens when the customer pays and the goods go out |
 
 Waiting for the claim would put an order paid in March and claimed in April on

@@ -345,7 +345,9 @@ describe('the artist: managing the reward', () => {
 
         const result = await rewards.save({ collectionId: COLLECTION, name: 'Tour film' });
         expect(result).toMatchObject({ created: true, restored: false, newlyUnlocked: 1 });
-        expect(result.reward).toMatchObject({ status: 'ON', unlockedCount: 1, requiredDrops: 2 });
+        expect(result.reward).toMatchObject({ status: 'ON', requiredDrops: 2 });
+        // Unlocks follow claims; the artist's view never carries the count.
+        expect(result.reward).not.toHaveProperty('unlockedCount');
         expect(events.map((e) => e.payload.userId)).toEqual([BUYER]);
     });
 

@@ -186,11 +186,11 @@ The main aggregate. One call, many sections.
 | `payments` | `payment-royalty:read` | |
 | `refunds` | `order:read` (counts) | `amount` added only with `payment-royalty:read` |
 | `markets` | `reports-dashboards:read` + order or buyer access | Re-slice of data you can already see |
-| `products` | `drop:read` | Includes an inventory preview (10 products) |
-| `content` | `content-unlock:read` | |
+| `products` | `drop:read` | Includes an inventory preview (10 products). Artists: see below |
+| `content` | `content-unlock:read` | Artists: no `unlocksThisPeriod` |
 | `artists`, `organizations` | `brand-artist-record:read` | |
 | `operations` | `order:read` | `paymentsNeedingReview` added only with `payment-royalty:read` |
-| `provenance` | `nfc-tag-claim:read` or `collectible-instance:read` | |
+| `provenance` | `nfc-tag-claim:read` or `collectible-instance:read` | Never returned to an artist. `cases` is organization-filtered (via the case's unit) for any non-global caller |
 | `paymentGatewayConfig` | `payment-royalty:read` | `credentialsRef` is **never** returned |
 | `activity` | `audit-log:read` | Latest 20; paginate via `/activity` |
 
@@ -707,12 +707,23 @@ Built from the **real seeded catalog**, verified against the running service.
 | `HITBOX_SUPPORT` | provenance (case queue), orders (masked) |
 | `BRAND_ADMIN` | summary, orders, finance*, products, content, artists, media — **all scoped to their organization** |
 | `BRAND_EMPLOYEE` | summary, orders, products, artists (read), media — org-scoped, **no finance** |
-| `ARTIST` | own records only (`:own` scope throughout) |
+| `ARTIST` | summary, finance (own royalties), products, content, artists (own), media — products, units and content are **organization**-scoped (`drop` / `collectible-instance` / `content-unlock` are `:organization`), money and the artist record are `:own`. **Never claim status** — see below |
 | `HITBOX_PLATFORM_ENGINEER` | **none** — TECHNICAL domain |
 | `HITBOX_FULL_STACK_ENGINEER` | **none** — TECHNICAL domain |
 
 \* Brand Admin's finance is `payment-royalty:read:organization` — their own
 royalties, never platform margin.
+
+**Artists never receive claim status.** A caller holding any
+`brand-artist-record:*:own` grant and no `:global` grant on the resource read
+(the ARTIST role; also a user who is both artist and brand admin) is
+*claim-blind*: `products.inventory[]` has no `claimed` or `committed`, only
+`sold` (= committed + claimed) next to `available`; there is no `provenance`
+section and no `content.unlocksThisPeriod`. The same rule applies to the
+product detail, SKU and artist content/reward endpoints
+([sku-api.md](sku-api.md), [admin-console-api.md](admin-console-api.md)).
+Brand admins, brand employees and staff are unaffected
+([design](../finance/artist-payouts-and-claim-visibility.md)).
 
 **Serialized units are gated separately**, and the answers are not the same as
 the dashboard column above: a Drop Manager sees every unit but no NFC tag UID,

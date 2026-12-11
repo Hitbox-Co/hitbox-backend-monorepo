@@ -263,8 +263,9 @@ describe('accrualKeyFor', () => {
      * defence: it must be identical for a replay and different for a second
      * legitimate payee.
      */
-    it('is stable for the same claim, rule and payee', () => {
-        expect(accrualKeyFor('c1', 'r1', 'p1')).toBe(accrualKeyFor('c1', 'r1', 'p1'));
+    it('is stable for the same sold unit, rule and payee', () => {
+        expect(accrualKeyFor('u1', 'r1', 'p1')).toBe(accrualKeyFor('u1', 'r1', 'p1'));
+        expect(accrualKeyFor('u1', 'r1', 'p1')).toBe('sale:u1:rule:r1:payee:p1');
     });
 
     it('differs per payee, so a two-way split writes two rows', () => {

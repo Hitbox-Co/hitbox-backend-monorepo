@@ -14,6 +14,7 @@ import {
 } from '../constants/products.constant';
 import type { IMediaUrlResolver } from '../domain/interfaces/media-url-resolver.interface';
 import { isPubliclyViewable } from '../domain/drop-visibility';
+import type { ProductDetailAccess } from '../domain/product-access';
 import type {
     ISkuMinting,
     SkuMintOutcome,
@@ -241,26 +242,41 @@ export class ProductService {
      * One call rather than three, because the three numbers must agree — a
      * page that fetches inventory and sales separately can render "500 minted,
      * 620 sold" while both halves are individually correct.
+     *
+     * `access` is the caller's view. A claim-blind caller (an artist) gets no
+     * `performance.claimed`/`unclaimed`, no per-unit claim state, owner or tag
+     * state, and may not filter by `claimedStatus` (400).
      */
-    async getDetail(input: {
-        id: string;
-        skuPage: number;
-        skuLimit: number;
-        claimedStatus?: string | undefined;
-    }): Promise<
+    async getDetail(
+        input: {
+            id: string;
+            skuPage: number;
+            skuLimit: number;
+            claimedStatus?: string | undefined;
+        },
+        access: ProductDetailAccess,
+    ): Promise<
         ProductResponse & {
             performance: ProductPerformance;
             skuUnits: {
                 page: number;
                 limit: number;
                 total: number;
-                items: ReturnType<typeof toSkuUnit>[];
+                items: SkuUnitView[];
             };
         }
     > {
+        if (!access.claimVisible && input.claimedStatus !== undefined) {
+            // Filtering by a column is a read of it: the row count would say
+            // how many units are claimed.
+            throw AppError.badRequest(
+                'Filtering by claimedStatus is not available to you.',
+                PRODUCTS_ERROR_CODES.FILTER_NOT_ALLOWED,
+            );
+        }
         const product = await this.requireById(input.id);
         const [performance, units] = await Promise.all([
-            this.deps.products.performance(input.id),
+            this.deps.products.performance(input.id, { claims: access.claimVisible }),
             this.deps.products.listSkuUnits({
                 productId: input.id,
                 claimedStatus: input.claimedStatus,
@@ -276,7 +292,7 @@ export class ProductService {
                 page: input.skuPage,
                 limit: input.skuLimit,
                 total: units.total,
-                items: units.items.map(toSkuUnit),
+                items: units.items.map((sku) => toSkuUnit(sku, access)),
             },
         };
     }
@@ -1306,24 +1322,54 @@ export class ProductService {
  * The owner is exposed by **email**, not id — an operator looking at unit #14
  * of a disputed drop needs to know who holds it, and a UUID answers that only
  * after another lookup.
+ *
+ * A claim-blind caller (an artist) gets none of the fields that say whether a
+ * unit is claimed: `claimedStatus`, the owner (`ownerId`, `ownerEmail`,
+ * `ownerHandle`), `tagLifecycleState` (ACTIVE is set by the first claim) and
+ * `lastTapCounter` (a claim is a tap). The keys are omitted, not nulled.
  */
-function toSkuUnit(sku: SkuUnitRow) {
+export interface SkuUnitView {
+    skuId: string;
+    skuCode: string;
+    serialNumber: number;
+    variantId: string | null;
+    claimedStatus?: SkuUnitRow['claimedStatus'];
+    ownerId?: string | null;
+    ownerEmail?: string | null;
+    ownerHandle?: string | null;
+    tagId: string | null;
+    tagLifecycleState?: SkuUnitRow['tagLifecycleState'];
+    vendorId: string | null;
+    resaleBlocked: boolean;
+    resaleBlockedReason: string | null;
+    tamperStatus: string | null;
+    lastTapCounter?: SkuUnitRow['lastTapCounter'];
+    isActive: boolean;
+    createdAt: string;
+}
+
+function toSkuUnit(sku: SkuUnitRow, access: ProductDetailAccess): SkuUnitView {
+    const claim = access.claimVisible;
     return {
         skuId: sku.id,
         skuCode: sku.skuCode,
         serialNumber: sku.serialNumber,
         variantId: sku.variantId,
-        claimedStatus: sku.claimedStatus,
-        ownerId: sku.ownerId,
-        ownerEmail: sku.owner?.email ?? null,
-        ownerHandle: sku.owner?.handle ?? null,
+        ...(claim
+            ? {
+                claimedStatus: sku.claimedStatus,
+                ownerId: sku.ownerId,
+                ownerEmail: sku.owner?.email ?? null,
+                ownerHandle: sku.owner?.handle ?? null,
+            }
+            : {}),
         tagId: sku.tagId,
-        tagLifecycleState: sku.tagLifecycleState,
+        ...(claim ? { tagLifecycleState: sku.tagLifecycleState } : {}),
         vendorId: sku.vendorId,
         resaleBlocked: sku.resaleBlocked,
         resaleBlockedReason: sku.resaleBlockedReason,
         tamperStatus: sku.tamperStatus,
-        lastTapCounter: sku.lastTapCounter,
+        ...(claim ? { lastTapCounter: sku.lastTapCounter } : {}),
         isActive: sku.isActive,
         createdAt: sku.createdAt.toISOString(),
     };

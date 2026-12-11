@@ -52,8 +52,10 @@ The pre-existing model held `orderId`, `ruleId`, `amount`, `currency`,
 `entryType`, `adjustsEntryId`. That is enough to record *that* money is owed
 and not much else. The document's lifecycle needs three more things:
 
-**It needs to know what triggered it.** `skuId` and `claimId` say which
-physical item's claim accrued this. Both are plain ids with **no foreign key**:
+**It needs to know what triggered it.** `orderLineUnitId` and `skuId` say which
+sold unit accrued this (at the sale, since December 2026; `claimId` is set only on
+older entries that accrued at the claim). `saleAt` and `eligibleAt` record when
+the sale settled and when its 30-day return window closes. Both are plain ids with **no foreign key**:
 the ledger has to stay readable and summable after a claim is revoked, and a
 revocation that failed on a referential check would leave money unaccounted
 for. The same reasoning the audit module uses for its actor ids.
@@ -72,8 +74,9 @@ PAID`, exactly the transitions the document's timeline describes, with
 to different parties, and the distinction has to survive into reporting.
 
 And one column that is pure defence: **`accrualKey`, UNIQUE**. It is
-`claim:<claimId>:rule:<ruleId>:payee:<payeeId>`, and it is the entire
-duplicate-accrual guard. A redelivered claim event, a retried job and a manual
+`sale:<orderLineUnitId>:rule:<ruleId>:payee:<payeeId>` (`claim:…` on older
+rows), and it is the entire duplicate-accrual guard. A redelivered payment
+event, the quarterly catch-up and a manual
 re-run all collide on it, and the second write is a no-op rather than a second
 credit to the artist.
 
@@ -81,12 +84,12 @@ credit to the artist.
 
 Two columns: `claimId` and `claimedAt`.
 
-The document's most important structural decision is that **payment and
-ownership are decoupled** — the order is paid on day 1 and claimed on day 6,
-and *the royalty accrues at the claim*. That decision only means something if
-the system can tell the two apart. `Order.claimId` is how: an order with a null
-`claimId` is paid-but-unclaimed, has earned nobody anything, and is exactly the
-population you want to query when a drop's items are not arriving.
+**Payment and ownership are decoupled** — the order is paid on day 1 and
+claimed on day 6, or never. `Order.claimId` tells the two apart for provenance:
+an order with a null `claimId` is paid-but-unclaimed, which is the population
+you want to query when a drop's items are not arriving. It has **no effect on
+royalties**: since December 2026 the artist earns at the sale whether or not
+the item is claimed (see [royalty-lifecycle.md](royalty-lifecycle.md)).
 
 It is deliberately **not** a foreign key to `ProductClaim`. Claims owns that
 record and a revocation must never be blocked by an order row pointing at it.

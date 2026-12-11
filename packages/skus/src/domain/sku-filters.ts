@@ -24,7 +24,8 @@ import type { SkuAccess } from './sku-access';
  *   "How many units are still waiting for a tag" is the documented way a Drop
  *   Manager drives a partial rollout, and no amount of asking it yields a UID.
  * - `hasOwner` — `claimedStatus=CLAIMED` already answers exactly this, so
- *   gating one and not the other would be theatre.
+ *   gating one and not the other would be theatre. Both are refused together
+ *   for a claim-blind caller (an artist) — see `assertClaimFiltersPermitted`.
  * - Serial ranges, dates, product and variant ids — catalog facts, already in
  *   every response the caller can reach.
  */
@@ -86,6 +87,27 @@ export function assertFiltersPermitted(query: Query, access: SkuAccess): void {
         `You may not filter by ${refused.join(', ')}: filtering a column is a read ` +
         'of it, and these are not shown to you.',
         SKUS_ERROR_CODES.FILTER_FORBIDDEN,
+    );
+}
+
+/** Filters over the claim state, which a claim-blind caller is never shown. */
+export const CLAIM_FILTERS = ['claimedStatus', 'hasOwner'] as const;
+
+/**
+ * Refuses the claim-state filters for a claim-blind caller (an artist).
+ *
+ * A 400 rather than the 403 above: the parameter is not part of this caller's
+ * API at all, the same way the response never carries `claimedStatus` for
+ * them. Without it, `?claimedStatus=CLAIMED` would answer "which of my units
+ * are claimed" by row count.
+ */
+export function assertClaimFiltersPermitted(query: Query, access: SkuAccess): void {
+    if (access.claimVisible) return;
+    const refused = CLAIM_FILTERS.filter((key) => used(query, key));
+    if (refused.length === 0) return;
+    throw AppError.badRequest(
+        `Filtering by ${refused.join(', ')} is not available to you.`,
+        SKUS_ERROR_CODES.FILTER_NOT_ALLOWED,
     );
 }
 

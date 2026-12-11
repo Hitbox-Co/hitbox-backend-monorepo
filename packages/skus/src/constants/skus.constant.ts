@@ -32,6 +32,8 @@ export const SKUS_ERROR_CODES = {
      */
     UPDATE_FORBIDDEN: 'SKUS_UPDATE_FORBIDDEN',
     FILTER_FORBIDDEN: 'SKUS_FILTER_FORBIDDEN',
+    /** 400: a claim-state filter (`claimedStatus`, `hasOwner`) from a claim-blind caller. */
+    FILTER_NOT_ALLOWED: 'SKUS_FILTER_NOT_ALLOWED',
     /** Refused: the edit is legal for the caller but not for this unit's state. */
     UPDATE_REFUSED: 'SKUS_UPDATE_REFUSED',
     /** Refused: at least one unit in a batch failed, so none were written. */

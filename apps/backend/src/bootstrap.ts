@@ -8,7 +8,9 @@ import { createAuthModule } from '@hitbox/auth';
 import { createAccessControlModule } from '@hitbox/access-control';
 import { createAuditModule, correlationIdOf } from '@hitbox/audit';
 import { buildFinanceAccess, createFinanceModule } from '@hitbox/finance';
+import type { FinanceModule } from '@hitbox/finance';
 import { buildPaymentAccess, createPaymentsModule, createStripeGateway } from '@hitbox/payments';
+import type { PaymentsModule } from '@hitbox/payments';
 import { ReadScope, createDashboardModule, resolveAccess } from '@hitbox/dashboard';
 import { createMediaModule, isPublicKey, S3ObjectStorage } from '@hitbox/media';
 import { createUsersModule } from '@hitbox/users';
@@ -66,6 +68,12 @@ export interface Bootstrapped {
      * Idempotent and safe to run concurrently (docs/orders/checkout-sweep.md).
      */
     runCheckoutSweep(): Promise<{ releasedHolds: number; cancelledOrders: number }>;
+    /**
+     * The quarterly artist payout run (scripts/royalty-quarterly-payout.ts):
+     * catch-up accrual for settled sales, then one batch per payee for the
+     * quarter. Idempotent. Never approves or pays.
+     */
+    runQuarterlyPayouts(input?: { quarter?: string; dryRun?: boolean }): ReturnType<FinanceModule['quarterly']['run']>;
     /**
      * Subscribes the authorization cache to cross-instance invalidation
      * broadcasts. Until this runs, each process still caches locally but only
@@ -299,6 +307,9 @@ export function bootstrap(): Bootstrapped {
         eventBus,
         mediaUrls,
         guard: accessControlModule.guard,
+        // The admin detail screen hides claim status from artists; it decides
+        // that from the caller's grants, read through this adapter.
+        resolvePrincipal: (req) => accessControlModule.guard.describePrincipal(req),
         skuMinting: skusModule.minting,
         // Media owns MediaAsset, so media answers "is this a real, live,
         // public-prefix image?" before products joins a gallery row to it.
@@ -823,16 +834,25 @@ export function bootstrap(): Bootstrapped {
     });
 
     /**
-     * Finance. Accrues on `claims.product.claimed` (the subscription is inside
-     * the factory) and reads the sale behind a claim through orders' adapter,
-     * never through the Order table.
+     * Finance. Accrues the artist's royalty at the sale, on
+     * `payments.payment.succeeded` (the subscription is inside the factory),
+     * reading the units sold through orders' adapter, never through the Order
+     * table. Payments is built after finance (it needs finance's ports), so the
+     * open-returns port is a late-bound call into payments' adapter.
      */
+    let openReturns: PaymentsModule['openReturns'] | null = null;
     const financeModule = createFinanceModule({
         prisma,
         eventBus,
         guard: accessControlModule.guard,
         audit: auditModule.recorder,
         orderRevenue: ordersModule.revenue,
+        openReturns: {
+            heldUnits: (orderIds) =>
+                openReturns
+                    ? openReturns.heldUnits(orderIds)
+                    : Promise.resolve({ orderIds: [], unitIds: [] }),
+        },
         resolveAccess: async (req: Request) =>
             buildFinanceAccess(await accessControlModule.guard.describePrincipal(req)),
     });
@@ -895,6 +915,7 @@ export function bootstrap(): Bootstrapped {
         // access-control principal resolver makes one line above.
         resolveBuyer: (req: Request) => req.auth?.accountId as string,
     });
+    openReturns = paymentsModule.openReturns;
 
     /**
      * Tax & invoicing. Built after finance and orders because it consumes both
@@ -1001,6 +1022,9 @@ export function bootstrap(): Bootstrapped {
         leadsRouter: leadsModule.router,
         webhookRouter: paymentsModule.createWebhookRouter() ?? webhooksUnavailableRouter(),
         runCheckoutSweep: () => ordersModule.runCheckoutSweep(),
+        /** The quarterly artist payout run: catch-up accrual, then the quarter's batches. */
+        runQuarterlyPayouts: (input?: { quarter?: string; dryRun?: boolean }) =>
+            financeModule.quarterly.run(input),
         startCaches: () => accessControlModule.startCache(),
         stopCaches: () => accessControlModule.stopCache(),
     };

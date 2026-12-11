@@ -58,9 +58,10 @@ carried `splitConfig: { artist: 20, brand: 10 }` — a shape `splitsOf` does not
 read, so every such rule silently fell back to the single `percentage` column
 and no `ORGANIZATION` payee ever existed.
 
-`Order.claimId` was null on all 60 orders, which broke the spine of the design:
-royalty accrues at the claim, and that column is what says an order has reached
-that point.
+`Order.claimId` was null on all 60 orders, which broke the spine of the design
+as it then was: royalty accrued at the claim. (Since December 2026 royalty
+accrues at the sale and `claimId` is provenance only; the demo seed still dates
+its historical entries at the claim.)
 
 ## What it writes now
 
@@ -83,7 +84,7 @@ claimed owes the artist nothing, which is the point.
 | `kaze` | Kaze | `NET_PROFIT` | 35%, quarterly | Self-released: higher rate, slower sweep. |
 | `kaze-collab` | Kaze | `GROSS_REVENUE` | 45%, one drop | **Drop-scoped**, so it must beat the artist-scoped rule above for that drop and only that drop — `resolveRule`'s most-specific-first branch, exercised by real data. |
 
-### 3. Royalty entries — accrued at the claim
+### 3. Royalty entries — demo history, dated at the claim
 
 One per `(claim, rule, payee)`, so a Ronin sale writes two rows: the artist's
 and the label's. Each carries `grossRevenue` (the order's snapshotted amount),

@@ -36,6 +36,8 @@ export const PRODUCTS_ERROR_CODES = {
     PUBLISH_BLOCKED: 'PRODUCTS_PUBLISH_BLOCKED',
     /** The release gate is not wired in, so approval cannot be verified. */
     RELEASE_GATE_UNAVAILABLE: 'PRODUCTS_RELEASE_GATE_UNAVAILABLE',
+    /** 400: `?claimedStatus=` on the detail screen from a claim-blind caller (an artist). */
+    FILTER_NOT_ALLOWED: 'PRODUCTS_FILTER_NOT_ALLOWED',
 
     // ── Drop types & variants (docs/admin/drop-types-and-variants.md) ───────
     /** Unknown, or inactive, drop type code. */

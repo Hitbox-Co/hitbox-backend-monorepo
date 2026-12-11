@@ -40,7 +40,7 @@ The arithmetic, on its own, with no database and no Express in sight.
   claim, not the newest**, which is what makes an old order reproducible.
 * `splitsOf`: the single-percentage fallback, multi-party configs, and a
   malformed split that names no payee being *dropped* rather than defaulted.
-* `accrualKey` is stable per (claim, rule, payee) and differs per payee.
+* `accrualKey` is stable per (sold unit, rule, payee) and differs per payee.
 
 ### `packages/finance/tests/royalty-accrual.service.test.ts` (10)
 
@@ -49,9 +49,10 @@ UNIQUE constraint** — a collision returns null rather than throwing, exactly a
 the real repository does. Testing idempotency against a fake that does not
 enforce uniqueness would prove nothing.
 
-* Accrues $11.25 at the claim, with the arithmetic snapshotted on the row.
-* **The same claim processed twice accrues once.**
-* No settled order → nothing accrued, no throw (a giveaway is ordinary).
+* Accrues $11.25 **at the sale for an unclaimed unit**, dated at the sale, payable 30 days later, with the arithmetic snapshotted on the row.
+* The rule in force at the sale is used; one entry per unit sold.
+* **The same sale processed twice accrues once**; a unit accrued at the claim before the change, or already returned, is not accrued again.
+* Not settled → nothing accrued, no throw.
 * No rule in force → nothing accrued.
 * The royalty expense is posted to the platform ledger, keyed.
 * A two-way split writes two entries (`7.50` / `3.75`).
@@ -139,3 +140,19 @@ order together.
 
 See [coverage-matrix.md](coverage-matrix.md) for these alongside the rest of the
 open items.
+
+### `packages/finance/tests/quarterly-payout.test.ts`
+
+The quarterly payout end to end over an in-memory ledger that applies the
+repository's rules (status, batch, `eligibleAt` cutoff, guarded attach):
+an unclaimed unit is paid; a sale inside its 30-day window rolls to the next
+quarter; a return inside the window is settled before the payout; a return in
+flight holds the sale back; a late return is deducted from the next quarter; a
+deduction larger than the quarter pays nothing and carries forward; a re-run
+pays nothing twice; a quarter that has not ended is refused; the artist's
+balance has a returns count and no reversed amount or negative figure.
+
+### `packages/finance/tests/artist-royalty-view.test.ts`
+
+An artist's own entries carry no `skuId` or `claimId`, show a returned sale as
+`RETURNED`, and have no adjustment trail; staff see everything.

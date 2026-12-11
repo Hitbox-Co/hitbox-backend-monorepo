@@ -95,10 +95,8 @@ function fakeDrops(w: World): DropContentRepository {
             const hit = [...w.owners.entries()].find(([s, u]) => u === userId && skuId(s) === id);
             return hit ? unit(hit[0]) : null;
         },
-        holderCounts: async (bundles: { id: string; tier: string; serials: number[] }[]) => new Map(bundles.map((b) => [
-            b.id,
-            new Set([...w.owners.entries()].filter(([s]) => b.tier === 'REGULAR' || b.serials.includes(s)).map(([, u]) => u)).size,
-        ])),
+        // Claim-derived, so the artist view must never ask for it.
+        holderCounts: async () => { throw new Error('holderCounts must not run on the artist path'); },
         recordOpen: async (userId: string, bundleId: string, sku: string) => {
             const key = `${userId}|${bundleId}|${sku}`;
             const first = !w.opens.has(key);
@@ -177,7 +175,9 @@ describe('drop content — managing tiers', () => {
     it('one regular tier per drop', async () => {
         const s = setup();
         const regular = await s.manage.create({ dropId: DROP, tier: 'REGULAR', name: 'Making-of' });
-        expect(regular).toMatchObject({ tier: 'REGULAR', status: 'ON', serialNumbers: [], holders: 2 });
+        expect(regular).toMatchObject({ tier: 'REGULAR', status: 'ON', serialNumbers: [] });
+        // Artists never see claim-derived counts.
+        expect(regular).not.toHaveProperty('holders');
         await expectCode(s.manage.create({ dropId: DROP, tier: 'REGULAR', name: 'Again' }), DROP_CONTENT_ERROR_CODES.REGULAR_EXISTS);
     });
 
@@ -194,7 +194,8 @@ describe('drop content — managing tiers', () => {
         );
         const vip = await s.manage.create({ dropId: DROP, tier: 'EXCLUSIVE', name: 'VIP', serialNumbers: [7, 1, 1] });
         // Sorted, de-duplicated; only #1 is owned so far.
-        expect(vip).toMatchObject({ serialNumbers: [1, 7], holders: 1 });
+        expect(vip).toMatchObject({ serialNumbers: [1, 7] });
+        expect(vip).not.toHaveProperty('holders');
     });
 
     it(`caps exclusive tiers at ${MAX_EXCLUSIVE_TIERS_PER_DROP} per drop`, async () => {
@@ -286,7 +287,8 @@ describe('drop content — who opens what', () => {
         const s = setup();
         const { exclusive } = await standard(s);
         const updated = await s.manage.update({ dropId: DROP, bundleId: exclusive.id, serialNumbers: [3] });
-        expect(updated).toMatchObject({ serialNumbers: [3], holders: 1 });
+        expect(updated).toMatchObject({ serialNumbers: [3] });
+        expect(updated).not.toHaveProperty('holders');
         expect((await s.access.forUnit(ALICE, skuId(1))).content.find((t) => t.id === exclusive.id)!.unlocked).toBe(false);
         expect((await s.access.forUnit(BOB, skuId(3))).content.find((t) => t.id === exclusive.id)!.unlocked).toBe(true);
         await expectCode(

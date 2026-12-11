@@ -35,6 +35,7 @@ import { DisputeRepository } from './repository/dispute.repository';
 import { GatewayConfigRepository } from './repository/gateway-config.repository';
 import { PaymentRepository } from './repository/payment.repository';
 import { RefundRepository } from './repository/refund.repository';
+import { OpenReturnsAdapter } from './domain/open-returns.adapter';
 import { WebhookRepository } from './repository/webhook.repository';
 import { CheckoutService } from './service/checkout.service';
 import { DisputeService } from './service/dispute.service';
@@ -132,6 +133,11 @@ export interface PaymentsModule {
     createWebhookRouter(): Router | null;
     /** For the scheduled sweeper that frees expired stock holds. */
     releaseExpiredReservations(now?: Date): Promise<number>;
+    /**
+     * Finance's `IOpenReturns`: which sold units still have a return in flight,
+     * so their royalty is not paid out until the return is settled.
+     */
+    openReturns: OpenReturnsAdapter;
 }
 
 export function createPaymentsModule(deps: PaymentsModuleDeps): PaymentsModule {
@@ -231,6 +237,7 @@ export function createPaymentsModule(deps: PaymentsModuleDeps): PaymentsModule {
     });
 
     return {
+        openReturns: new OpenReturnsAdapter(refundRepo, deps.orders),
         createBuyerRouter(requireAuth) {
             const router = Router();
             router.use(requireAuth);

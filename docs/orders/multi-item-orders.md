@@ -272,12 +272,14 @@ An order of three units is packed three times, claimed three times and earns thr
   claim in `Order.claimId`. A unit that went back into stock after a refund keeps its old row, so the live
   unit is the one whose hold was not released. A claim still marks a `SHIPPED` order `DELIVERED`: the order
   has one parcel, so one tag in it proves the parcel arrived.
-- **Royalty.** Accrued when a unit is claimed, on **that unit's line**: the line's unit price (tax included,
+- **Royalty.** Accrued at the **sale** for every unit sold (since December 2026; before, only when the unit was
+  claimed), on **that unit's line**: the line's unit price (tax included,
   shipping excluded), that drop's cost of goods in the order's market, the artist, collection and organization
   of that drop, quantity 1. Other lines of the order, and shipping, never enter it. An order from before unit
   rows existed falls back to the old whole-order figure.
 - **Refunds and royalty.** A refund that takes units back reverses the royalty accrued against exactly those
-  units (`skuIds`); a full refund or a lost dispute still reverses the whole order's.
+  units (`orderLineUnitIds`, falling back to `skuIds`); a full refund or a lost dispute still reverses the whole
+  order's. After the royalty was paid, the reversal is a deduction from the artist's next quarterly payout.
 - **Reports.** The dashboard's inventory "sold" counts units of paid orders, and the artist insights (sales,
   trend, top drops, revenue by drop and artist) read `OrderLine`: `units` is the sum of line quantities,
   `orders` counts distinct orders, revenue is the line total. A mixed order is therefore split between the

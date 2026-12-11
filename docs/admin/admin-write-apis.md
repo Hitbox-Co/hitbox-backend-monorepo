@@ -420,6 +420,12 @@ public and read-only.
 }
 ```
 
+> **Artists (claim-blind callers) get less.** `performance` has no `claimed` or
+> `unclaimed`; units have no `claimedStatus`, `ownerId`, `ownerEmail`,
+> `ownerHandle`, `tagLifecycleState` or `lastTapCounter`; `?claimedStatus=` is
+> refused with 400 `PRODUCTS_FILTER_NOT_ALLOWED`. Staff and brand admins see the
+> shape above. See [admin-api-reference.md](admin-api-reference.md).
+
 **The six performance counts are read together in one round trip**, not six
 sequential queries, because they must agree with each other. A page that
 fetches inventory and sales separately can render "500 minted, 620 sold" while

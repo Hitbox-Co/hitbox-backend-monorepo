@@ -208,9 +208,8 @@ export class CollectionRewardService {
     // ── Helpers ─────────────────────────────────────────────────────────────
 
     private async view(row: RewardRow): Promise<ArtistRewardView> {
-        const now = this.now();
-        const [unlockedCount, drops, items] = await Promise.all([
-            this.deps.content.countLiveGrants(row.id, now),
+        // No unlock count: it is claim-derived, and this is the artist's view.
+        const [drops, items] = await Promise.all([
             row.collectionId ? this.deps.content.releasedDrops(row.collectionId) : Promise.resolve([]),
             // The artist previews their own files, so they get links.
             itemViews(row.contentBundleItems, this.deps.media, true),
@@ -226,7 +225,6 @@ export class CollectionRewardService {
             archivedAt: row.archivedAt?.toISOString() ?? null,
             items,
             itemCounts: itemCounts(row.contentBundleItems),
-            unlockedCount,
             requiredDrops: drops.length,
             moderation: moderationOf(row),
             createdAt: row.createdAt.toISOString(),

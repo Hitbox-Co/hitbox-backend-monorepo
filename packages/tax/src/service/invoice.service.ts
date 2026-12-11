@@ -52,12 +52,11 @@ export interface InvoiceServiceDeps {
  * Issuing, reading and cancelling customer invoices.
  *
  * The invoice is written **when the order settles**, not when it is placed and
- * not when it is claimed. That is a deliberate difference from how the finance
- * module accrues royalties — royalty is earned at the claim, because HitBox has
- * not delivered value until the buyer holds the item — but tax is due on the
- * *supply*, and under both regimes the supply happens when the customer pays
- * for and receives the goods. Waiting for the claim would mean an order paid in
- * March and claimed in April lands in the wrong GSTR-1 period.
+ * not when it is claimed. Tax is due on the *supply*, and under both regimes
+ * the supply happens when the customer pays for and receives the goods.
+ * Waiting for the claim would mean an order paid in March and claimed in April
+ * lands in the wrong GSTR-1 period. (The artist's royalty is also earned at the
+ * sale, not the claim.)
  */
 export class InvoiceService {
     constructor(private readonly deps: InvoiceServiceDeps) { }

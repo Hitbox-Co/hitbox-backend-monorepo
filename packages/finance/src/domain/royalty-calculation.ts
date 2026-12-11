@@ -113,7 +113,7 @@ export interface ScopedRule {
  * makes "renegotiated on 1 March" work without deleting the old row — and what
  * makes re-running a February order reproduce February's number.
  *
- * `at` is the moment the accrual is *for* (the claim), not now.
+ * `at` is the moment the accrual is *for* (the sale), not now.
  */
 export function resolveRule<T extends ScopedRule>(rules: readonly T[], at: Date): T | null {
     const applicable = rules.filter(
@@ -243,13 +243,18 @@ export function splitsOf(rule: SplitSource, fallbackArtistId: string | null): Ro
 // ── Idempotency keys ────────────────────────────────────────────────────────
 
 /**
- * One accrual per (claim, rule, payee). This string is a UNIQUE column, which
- * is the whole of the duplicate-accrual defence: a replayed claim event, a
- * retried job and a manual re-run all collide on it and the second write is a
- * no-op rather than a second credit.
+ * One accrual per (sold unit, rule, payee). This string is a UNIQUE column,
+ * which is the whole of the duplicate-accrual defence: a replayed payment
+ * event, the quarterly catch-up and a manual re-run all collide on it and the
+ * second write is a no-op rather than a second credit.
+ *
+ * The idempotency key for one sold unit's accrual under one rule for one payee.
+ * `unitKey` is the OrderLineUnit id, or `order:<orderId>:sku:<skuId>` for an
+ * order from before unit rows. Entries accrued before accrual moved to the sale
+ * carry `claim:<claimId>:…` keys; they stay as they are.
  */
-export function accrualKeyFor(claimId: string, ruleId: string, payeeId: string): string {
-    return `claim:${claimId}:rule:${ruleId}:payee:${payeeId}`;
+export function accrualKeyFor(unitKey: string, ruleId: string, payeeId: string): string {
+    return `sale:${unitKey}:rule:${ruleId}:payee:${payeeId}`;
 }
 
 /** One reversal per entry, for the same reason. */

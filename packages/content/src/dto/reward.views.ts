@@ -38,8 +38,9 @@ export interface ArtistRewardView {
     archivedAt: string | null;
     items: RewardItemView[];
     itemCounts: ItemCounts;
-    /** Buyers who have it unlocked right now. */
-    unlockedCount: number;
+    // No `unlockedCount`: unlocks follow claims, and artists never see claim
+    // status (docs/finance/artist-payouts-and-claim-visibility.md). The admin
+    // view (`AdminRewardRow`) keeps it.
     /** Released drops a buyer must collect — every one of them. */
     requiredDrops: number;
     /** HitBox switched it off or removed it: while `locked`, you can't switch it on or restore it. */

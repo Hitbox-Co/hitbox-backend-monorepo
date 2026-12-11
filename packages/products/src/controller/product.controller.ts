@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import type { RequestHandler } from 'express';
+import type { Request, RequestHandler } from 'express';
 import { asyncHandler } from '@hitbox/shared';
+import { buildProductDetailAccess } from '../domain/product-access';
+import type { ProductsPrincipal } from '../domain/product-access';
 import {
     attachProductImagesSchema,
     createProductSchema,
@@ -18,7 +20,14 @@ import {
 import type { ProductService } from '../service/product.service';
 
 export class ProductController {
-    constructor(private readonly service: ProductService) { }
+    /**
+     * `resolvePrincipal` is needed by the admin detail route only: it is how
+     * the detail screen learns whether the caller may see claim status.
+     */
+    constructor(
+        private readonly service: ProductService,
+        private readonly resolvePrincipal?: (req: Request) => Promise<ProductsPrincipal>,
+    ) { }
 
     /** GET /products */
     list: RequestHandler = asyncHandler(async (req, res) => {
@@ -55,13 +64,20 @@ export class ProductController {
      */
     getDetail: RequestHandler = asyncHandler(async (req, res) => {
         const query = productDetailQuerySchema.parse(req.query);
+        if (!this.resolvePrincipal) {
+            throw new Error('ProductController needs resolvePrincipal to serve the detail screen.');
+        }
+        const principal = await this.resolvePrincipal(req);
         res.json({
-            data: await this.service.getDetail({
-                id: req.params.id as string,
-                skuPage: query.skuPage,
-                skuLimit: query.skuLimit,
-                claimedStatus: query.claimedStatus,
-            }),
+            data: await this.service.getDetail(
+                {
+                    id: req.params.id as string,
+                    skuPage: query.skuPage,
+                    skuLimit: query.skuLimit,
+                    claimedStatus: query.claimedStatus,
+                },
+                buildProductDetailAccess(principal.permissions),
+            ),
         });
     });
 

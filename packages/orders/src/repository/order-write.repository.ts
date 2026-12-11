@@ -1577,7 +1577,7 @@ export class OrderWriteRepository {
      * extraction this hop becomes a call to the catalog service.
      */
     /**
-     * The sold unit behind a claim: its line (price, drop, cost) and its order.
+     * The sold unit behind a serialized unit: its line (price, drop, cost) and its order.
      * Royalty is earned per unit, on what that unit sold for, never on the whole
      * order: an order can hold several drops, even several artists' work.
      */
@@ -1640,6 +1640,96 @@ export class OrderWriteRepository {
                 })).map((r) => r.id),
         );
         return rows.find((r) => r.reservationId === null || !released.has(r.reservationId)) ?? null;
+    }
+
+    /**
+     * Every unit a settled order sold, for royalty accrual at the sale.
+     *
+     * Units whose hold has been released are left out: a unit that has already
+     * come back on a refund earned nothing, and must not be accrued by the
+     * quarterly catch-up after the event.
+     */
+    async findAccruableUnitsForOrder(orderId: string) {
+        const rows = await this.prisma.orderLineUnit.findMany({
+            where: {
+                orderLine: {
+                    orderId,
+                    order: { status: { in: ['PAID', 'PROCESSING', 'SHIPPED', 'DELIVERED'] } },
+                },
+            },
+            orderBy: { createdAt: 'asc' },
+            select: {
+                id: true,
+                skuId: true,
+                reservationId: true,
+                orderLine: {
+                    select: {
+                        productId: true,
+                        variantId: true,
+                        unitPrice: true,
+                        subtotal: true,
+                        quantity: true,
+                        snapshot: true,
+                        order: {
+                            select: {
+                                id: true, buyerId: true, status: true, organizationId: true,
+                                marketId: true, currency: true, paidAt: true, placedAt: true,
+                            },
+                        },
+                        drop: {
+                            select: {
+                                collectionId: true,
+                                artistId: true,
+                                dropPrices: {
+                                    where: { status: 'ACTIVE' },
+                                    select: { marketId: true, variantId: true, costOfGoods: true },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        });
+        const ids = rows.map((r) => r.reservationId).filter((id): id is string => id !== null);
+        const released = new Set(
+            ids.length === 0
+                ? []
+                : (await this.prisma.inventoryReservation.findMany({
+                    where: { id: { in: ids }, status: 'RELEASED' },
+                    select: { id: true },
+                })).map((r) => r.id),
+        );
+        return {
+            /** False for an order from before unit rows existed: the single-item fields apply. */
+            hasUnits: rows.length > 0,
+            units: rows.filter((r) => r.reservationId === null || !released.has(r.reservationId)),
+        };
+    }
+
+    /** When a settled order was paid, and its single-item unit, for orders that have no unit rows. */
+    findLegacySale(orderId: string) {
+        return this.prisma.order.findFirst({
+            where: { id: orderId, status: { in: ['PAID', 'PROCESSING', 'SHIPPED', 'DELIVERED'] } },
+            select: { id: true, skuId: true, paidAt: true, placedAt: true },
+        });
+    }
+
+    /**
+     * Settled orders paid in [from, to), oldest first, a page at a time — the
+     * quarterly payout run's catch-up accrual walks these.
+     */
+    async listSettledOrderIds(input: { from: Date | null; to: Date; afterId?: string | null; take: number }) {
+        const rows = await this.prisma.order.findMany({
+            where: {
+                status: { in: ['PAID', 'PROCESSING', 'SHIPPED', 'DELIVERED'] },
+                paidAt: { ...(input.from ? { gte: input.from } : {}), lt: input.to },
+                ...(input.afterId ? { id: { gt: input.afterId } } : {}),
+            },
+            orderBy: { id: 'asc' },
+            take: input.take,
+            select: { id: true },
+        });
+        return rows.map((r) => r.id);
     }
 
     /** The order that sold a unit, for orders that have no unit rows. */

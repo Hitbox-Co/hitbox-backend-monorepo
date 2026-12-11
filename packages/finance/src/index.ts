@@ -7,14 +7,17 @@
  * Two ideas carry the whole module, and both come straight from
  * `docs/finance/finance-revenue-ledger.md`:
  *
- *   **Accrual happens at the claim, not at the payment.** HitBox has not
- *   earned anything until the physical collectible is in the buyer's hands and
- *   its NFC tag has been tapped. So the trigger is `claims.product.claimed`.
+ *   **The artist earns at the sale, and is paid quarterly.** Royalty accrues
+ *   when the buyer's payment settles (`payments.payment.succeeded`), whether or
+ *   not the item is ever claimed. It becomes payable once the 30-day return
+ *   window has closed, and is paid in the next quarterly batch, net of returns.
+ *   See docs/finance/artist-payouts-and-claim-visibility.md.
  *
  *   **Nothing is ever edited or deleted.** A mistake is corrected by posting an
  *   `AdjustmentEntry` that points back at what it corrects, and — if the money
- *   has already gone out — a negative ledger entry that nets off the next
- *   batch. The original row always keeps saying what it originally said.
+ *   has already gone out — a negative ledger entry that is deducted from the
+ *   next quarterly payout. The original row always keeps saying what it
+ *   originally said.
  *
  * What other modules need from here is the two adapters on the module object:
  * `royaltyReversal` (payments calls it when money goes back) and `postings`
@@ -25,8 +28,8 @@
 // Module factory
 export { createFinanceModule } from './module';
 export type {
-    ClaimedEventPayload,
     FinanceModule,
+    SaleSettledEventPayload,
     FinanceModuleDeps,
     FinancePermissionGuard,
 } from './module';
@@ -43,12 +46,17 @@ export {
     RESALE_BLOCK_DAYS,
     ROYALTY_DEFAULT_PAYOUT_FREQUENCY,
     ROYALTY_DEFAULT_PAYOUT_THRESHOLD,
+    ROYALTY_RETURN_WINDOW_DAYS,
 } from './constants/finance.constant';
+export { lastCompletedQuarter, parsePayoutQuarter, payoutQuarterOf } from './domain/payout-period';
+export type { PayoutPeriod } from './domain/payout-period';
+export type { IOpenReturns } from './domain/interfaces/open-returns.interface';
 
 // Ports — the consumer-defined interfaces bootstrap fills in
 export type {
     IOrderRevenueSource,
     OrderRevenueSnapshot,
+    SoldUnitRevenue,
 } from './domain/interfaces/order-revenue.interface';
 export { PayoutReportingAdapter } from './domain/payout-reporting.adapter';
 export { NOOP_FINANCE_AUDIT } from './domain/interfaces/audit-recorder.port';

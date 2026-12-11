@@ -7,8 +7,9 @@
  * Three properties this module exists to guarantee, all of them from
  * `docs/finance/finance-revenue-ledger.md`:
  *
- *   **Payment and ownership are decoupled.** Paying creates an order. Nothing
- *   is owned, and no royalty is earned, until the buyer taps the NFC tag.
+ *   **Payment and ownership are decoupled.** Paying creates an order and earns
+ *   the artist their royalty (finance accrues it on `payments.payment.succeeded`).
+ *   Ownership comes later, when the buyer taps the NFC tag, or never.
  *
  *   **Webhooks are idempotent.** The provider's event id is the primary key of
  *   `PaymentWebhookEvent`, so the insert *is* the duplicate check — and the

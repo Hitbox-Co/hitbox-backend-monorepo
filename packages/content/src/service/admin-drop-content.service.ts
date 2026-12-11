@@ -273,6 +273,11 @@ export function assertUnitsSelectable(units: LockedUnit[], requested: string[], 
  * The artist panel's form of the same rule: a serial list may not add or
  * remove a unit that is already claimed or owned. Reported by serial number,
  * which is how the artist names units.
+ *
+ * The artist is claim-blind (docs/finance/artist-payouts-and-claim-visibility.md),
+ * so the refusal still blocks the save but says only that the unit cannot be
+ * assigned: no claim state, no ownership flag, no unit id. The admin form
+ * (`assertUnitsSelectable`, above) keeps the detail.
  */
 export function assertNoSettledUnits(units: LockedUnit[]): void {
     const settled = units.filter((unit) => !isSelectable(unit.claimedStatus, unit.owned));
@@ -280,17 +285,9 @@ export function assertNoSettledUnits(units: LockedUnit[]): void {
     const serials = settled.map((unit) => unit.serialNumber).sort((a, b) => a - b);
     throw AppError.conflict(
         `Unit${serials.length > 1 ? 's' : ''} ${serials.map((n) => `#${n}`).join(', ')} ` +
-        `${serials.length > 1 ? 'are' : 'is'} already claimed or owned, so ` +
-        `${serials.length > 1 ? 'they' : 'it'} can't be added to or taken off exclusive content any more.`,
+        'cannot be assigned to this tier.',
         DROP_CONTENT_ERROR_CODES.UNIT_CLAIMED,
-        {
-            units: settled.map((unit) => ({
-                skuId: unit.id,
-                serialNumber: unit.serialNumber,
-                claimedStatus: unit.claimedStatus,
-                owned: unit.owned,
-            })),
-        },
+        { units: serials.map((serialNumber) => ({ serialNumber })) },
     );
 }
 

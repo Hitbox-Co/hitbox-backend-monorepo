@@ -24,6 +24,7 @@ import type { IMarketLookup } from './domain/interfaces/market-lookup.interface'
 import type { ISkuMinting } from './domain/interfaces/sku-minting.interface';
 import type { IProductAudit } from './domain/interfaces/product-audit.interface';
 import type { IReleaseGate } from './domain/interfaces/release-gate.interface';
+import type { ProductsPrincipal } from './domain/product-access';
 import { ProductRepository } from './repository/product.repository';
 import { ProductService } from './service/product.service';
 import { DropTypeController } from './drop-type/drop-type.controller';
@@ -89,6 +90,13 @@ export interface ProductsModuleDeps {
      * read-only and needs no authorization.
      */
     guard?: ProductsPermissionGuard | undefined;
+    /**
+     * Reads the caller's permission keys, so the admin detail screen can
+     * decide whether claim status may be shown (an artist never sees it). The
+     * adapter that lets products read grants without importing the
+     * authorization module. Required only to build the admin router.
+     */
+    resolvePrincipal?: ((req: Request) => Promise<ProductsPrincipal>) | undefined;
 }
 
 /** Structural guard — the shape of `requirePermission`, not an import. */
@@ -220,15 +228,15 @@ export function createProductsModule(deps: ProductsModuleDeps): ProductsModule {
         },
 
         createAdminRouter(requireAuth) {
-            const controller = new ProductController(service);
+            if (!deps.guard || !deps.resolvePrincipal) {
+                throw new Error(
+                    'createProductsModule({ guard, resolvePrincipal }) is required to build the admin router.',
+                );
+            }
+            const controller = new ProductController(service, deps.resolvePrincipal);
             const router = Router();
             router.use(requireAuth);
 
-            if (!deps.guard) {
-                throw new Error(
-                    'createProductsModule({ guard }) is required to build the admin router.',
-                );
-            }
             const { guard } = deps;
 
             // ── Reads name the drop whose organization decides ────────────

@@ -14,6 +14,10 @@ import type { FinanceAccess } from '../domain/finance-access';
 import { FinanceScope, requireManage } from '../domain/finance-access';
 import { payoutScope, royaltyEntryScope } from '../domain/scope-filter';
 import type { IFinanceAuditRecorder } from '../domain/interfaces/audit-recorder.port';
+import type { IOpenReturns } from '../domain/interfaces/open-returns.interface';
+import { NO_OPEN_RETURNS } from '../domain/interfaces/open-returns.interface';
+import type { PayoutPeriod } from '../domain/payout-period';
+import { lastCompletedQuarter, parsePayoutQuarter } from '../domain/payout-period';
 import type {
     ApprovePayoutDto,
     ExecutePayoutDto,
@@ -37,23 +41,27 @@ export interface RoyaltyPayoutServiceDeps {
     eventBus: IEventBus;
     audit: IFinanceAuditRecorder;
     logger: Logger;
+    /** Payments' answer to "which sold units have a return in flight". */
+    openReturns?: IOpenReturns;
+    /** Injectable clock, for tests. */
+    now?: () => Date;
 }
 
 /**
- * The threshold sweep and the batch lifecycle.
+ * The quarterly payout and the batch lifecycle.
  *
- * The design document's timeline is the specification:
+ *     Sale (payment settles)  → royalty ACCRUED, payable 30 days later
+ *     Quarter ends (cutoff)   → every sale whose return window closed before
+ *                               the cutoff, net of returns and of deductions for
+ *                               late returns, is batched → PENDING_PAYOUT
+ *     Finance approves, the provider pays → PAID
  *
- *     Oct 31 — $506.25 accrued across 45 orders, ≥ $500 threshold
- *              → entries move to 'pending_payout'
- *     Nov  5 — finance approves, the gateway pays, entries move to 'paid'
- *
- * Three separate acts, and they are three separate calls here rather than one
- * "pay everyone" button, because each has a different actor and a different
- * failure mode. Scheduling is a job. Approving is a person deciding to spend
- * money. Executing is a provider confirming it moved. Collapsing them would
- * mean a scheduling bug could pay an artist, and a provider outage could look
- * like a rejected payout.
+ * The money reaches the company first (Stripe pays the platform account); the
+ * artist's share leaves in the quarterly batch. Three separate acts, and three
+ * separate calls here rather than one "pay everyone" button, because each has a
+ * different actor and a different failure mode. Scheduling is a job. Approving
+ * is a person deciding to spend money. Executing is a provider confirming it
+ * moved.
  */
 export class RoyaltyPayoutService {
     constructor(private readonly deps: RoyaltyPayoutServiceDeps) { }
@@ -113,6 +121,13 @@ export class RoyaltyPayoutService {
             byPayee.set(key, existing);
         }
 
+        // An artist reading their own balance sees what they earned and were
+        // paid, and how many returns there were — never the money a return took
+        // off, a deduction, or a negative figure (product decision). Their scope
+        // already limits the rows to original sale entries.
+        const own = access.scope === FinanceScope.OWN;
+        const ownArtistId = own ? await this.deps.ledger.artistIdForUser(access.userId) : null;
+
         const views: RoyaltyBalanceView[] = [];
         for (const balance of byPayee.values()) {
             const threshold = await this.thresholdFor({
@@ -124,6 +139,19 @@ export class RoyaltyPayoutService {
                 balance.pendingPayout,
             );
             const { rawAccrued, ...view } = balance;
+            if (own) {
+                const { reversed: _hidden, ...artistView } = view;
+                views.push({
+                    ...artistView,
+                    threshold: threshold.toFixed(2),
+                    thresholdMet: rawAccrued.greaterThanOrEqualTo(threshold),
+                    outstanding: Prisma.Decimal.max(outstanding, 0).toFixed(2),
+                    returns: ownArtistId
+                        ? await this.deps.ledger.returnsCountForArtist(ownArtistId, balance.currency)
+                        : 0,
+                });
+                continue;
+            }
             views.push({
                 ...view,
                 threshold: threshold.toFixed(2),
@@ -143,26 +171,44 @@ export class RoyaltyPayoutService {
     // ── Scheduling ──────────────────────────────────────────────────────────
 
     /**
-     * Sweeps every above-threshold balance into a payout batch.
+     * Builds the quarter's payout batches: one per payee and currency.
      *
-     * Idempotent by construction rather than by a key: entries are attached
-     * with a guarded `updateMany` on `status = ACCRUED AND payoutId IS NULL`,
-     * so a second run finds nothing to attach. If the guarded update matches
-     * fewer rows than were read — someone reversed an entry in between — the
-     * transaction is rolled back and that payee is skipped rather than paid a
-     * number that no longer matches its entries.
+     * What a batch pays: every ACCRUED entry whose 30-day return window closed
+     * before the quarter's cutoff, less any sale with a return still in flight
+     * (held until it settles), plus any negative deduction for a late return.
+     * So the payout is net sales for the period, and returns are settled first.
+     * Sales still inside their window roll into the next quarter.
+     *
+     * A payee whose net is zero or negative is paid nothing; the balance
+     * (including a deduction larger than this quarter's sales) carries forward
+     * in the ledger, internally. A net below the payee's threshold carries
+     * forward too.
+     *
+     * Idempotent twice over: entries are attached with a guarded `updateMany`
+     * on `status = ACCRUED AND payoutId IS NULL`, and a live batch is unique per
+     * payee, currency and quarter (a partial unique index), so a re-run of the
+     * quarterly job schedules nothing new. If the guarded update matches fewer
+     * rows than were read, that payee's transaction rolls back and it is
+     * skipped rather than paid a number that no longer matches its entries.
      */
     async schedule(
         dto: SchedulePayoutsDto,
         access: FinanceAccess,
-        actorId: string,
-    ): Promise<{ scheduled: PayoutView[]; skipped: { payeeId: string; reason: string }[] }> {
+        actorId: string | null,
+    ): Promise<{
+        period: { label: string; start: string; end: string };
+        scheduled: PayoutView[];
+        skipped: { payeeId: string; reason: string }[];
+    }> {
         requireManage(access, 'schedule royalty payouts');
+        const now = this.deps.now?.() ?? new Date();
+        const period = this.periodFor(dto.quarter, now);
 
         const balances = await this.balances(access, { currency: dto.currency });
         const scheduled: PayoutView[] = [];
         const skipped: { payeeId: string; reason: string }[] = [];
         const correlationId = randomUUID();
+        const openReturns = this.deps.openReturns ?? NO_OPEN_RETURNS;
 
         for (const balance of balances) {
             if (!balance.payeeId) continue;
@@ -172,26 +218,34 @@ export class RoyaltyPayoutService {
             const threshold = dto.thresholdOverride
                 ? new Prisma.Decimal(dto.thresholdOverride)
                 : new Prisma.Decimal(balance.threshold);
-            const accrued = new Prisma.Decimal(balance.accrued);
-
-            if (accrued.lessThanOrEqualTo(0)) continue;
-            if (accrued.lessThan(threshold)) {
-                skipped.push({
-                    payeeId: balance.payeeId,
-                    reason: `Accrued ${accrued.toFixed(2)} ${balance.currency} is below the ${threshold.toFixed(2)} threshold.`,
-                });
-                continue;
-            }
 
             const payeeArtistId = balance.payeeType === 'ARTIST' ? balance.payeeId : null;
             const payeeOrganizationId =
                 balance.payeeType === 'ORGANIZATION' ? balance.payeeId : null;
 
-            const entries = await this.deps.ledger.eligibleEntries({
+            const candidates = await this.deps.ledger.eligibleEntries({
                 payeeArtistId,
                 payeeOrganizationId,
                 currency: balance.currency as never,
+                cutoff: period.end,
             });
+            if (candidates.length === 0) continue;
+
+            // A sale with a return still in flight waits until it is settled.
+            // Deductions are never held: they are owed whatever else is open.
+            const held = await openReturns.heldUnits([
+                ...new Set(candidates.map((entry) => entry.orderId)),
+            ]);
+            const heldOrders = new Set(held.orderIds);
+            const heldUnits = new Set(held.unitIds);
+            const entries = candidates.filter(
+                (entry) =>
+                    entry.entryType !== 'ORIGINAL' ||
+                    !(
+                        heldOrders.has(entry.orderId) ||
+                        (entry.orderLineUnitId !== null && heldUnits.has(entry.orderLineUnitId))
+                    ),
+            );
             if (entries.length === 0) continue;
 
             // Summed from the entries themselves, not from the aggregate: the
@@ -204,10 +258,19 @@ export class RoyaltyPayoutService {
             if (total.lessThanOrEqualTo(0)) {
                 skipped.push({
                     payeeId: balance.payeeId,
-                    reason: 'Net accrual is zero or negative — nothing to pay.',
+                    reason: `Net for ${period.label} is ${total.toFixed(2)} ${balance.currency} — nothing to pay; carried forward.`,
                 });
                 continue;
             }
+            if (total.lessThan(threshold)) {
+                skipped.push({
+                    payeeId: balance.payeeId,
+                    reason: `Payable ${total.toFixed(2)} ${balance.currency} is below the ${threshold.toFixed(2)} threshold; carried forward.`,
+                });
+                continue;
+            }
+
+            const lastDay = new Date(period.end.getTime() - 86_400_000);
 
             if (dto.dryRun) {
                 scheduled.push({
@@ -223,7 +286,10 @@ export class RoyaltyPayoutService {
                     entryCount: entries.length,
                     thresholdApplied: threshold.toFixed(2),
                     status: 'SCHEDULED',
-                    scheduledAt: new Date().toISOString(),
+                    periodLabel: period.label,
+                    periodStart: period.start.toISOString().slice(0, 10),
+                    periodEnd: lastDay.toISOString().slice(0, 10),
+                    scheduledAt: now.toISOString(),
                     approvedById: null,
                     approvedAt: null,
                     gatewayPayoutRef: null,
@@ -233,7 +299,6 @@ export class RoyaltyPayoutService {
                 continue;
             }
 
-            const now = new Date();
             const payoutId = randomUUID();
             const entryIds = entries.map((entry) => entry.id);
 
@@ -251,6 +316,9 @@ export class RoyaltyPayoutService {
                             thresholdApplied: threshold,
                             status: 'SCHEDULED',
                             scheduledAt: now,
+                            payoutPeriodStart: period.start,
+                            payoutPeriodEnd: lastDay,
+                            periodLabel: period.label,
                             createdAt: now,
                             updatedAt: now,
                         },
@@ -273,7 +341,9 @@ export class RoyaltyPayoutService {
                     await this.deps.audit.record(
                         {
                             eventType: FINANCE_AUDIT_EVENTS.PAYOUT_SCHEDULE,
-                            actor: { type: 'HITBOX_EMPLOYEE', id: actorId },
+                            actor: actorId
+                                ? { type: 'HITBOX_EMPLOYEE', id: actorId }
+                                : { type: 'SYSTEM', id: null },
                             result: 'SUCCESS',
                             resource: { type: 'RoyaltyPayout', id: payoutId },
                             afterState: {
@@ -283,6 +353,7 @@ export class RoyaltyPayoutService {
                                 currency: balance.currency,
                                 entryCount: entries.length,
                                 thresholdApplied: threshold.toFixed(2),
+                                period: period.label,
                             },
                             correlationId,
                         },
@@ -292,6 +363,16 @@ export class RoyaltyPayoutService {
             } catch (error) {
                 if (error instanceof AppError && error.statusCode === 409) {
                     skipped.push({ payeeId: balance.payeeId, reason: error.message });
+                    continue;
+                }
+                if (
+                    error instanceof Prisma.PrismaClientKnownRequestError &&
+                    error.code === 'P2002'
+                ) {
+                    skipped.push({
+                        payeeId: balance.payeeId,
+                        reason: `A payout for ${period.label} already exists for this payee.`,
+                    });
                     continue;
                 }
                 throw error;
@@ -307,14 +388,48 @@ export class RoyaltyPayoutService {
                 amount: total.toFixed(2),
                 currency: balance.currency,
                 entryCount: entries.length,
+                period: period.label,
             });
         }
 
         this.deps.logger.info(
-            { scheduled: scheduled.length, skipped: skipped.length, dryRun: dto.dryRun },
-            'royalty payout sweep complete',
+            {
+                period: period.label,
+                scheduled: scheduled.length,
+                skipped: skipped.length,
+                dryRun: dto.dryRun,
+            },
+            'quarterly royalty payout run complete',
         );
-        return { scheduled, skipped };
+        return {
+            period: {
+                label: period.label,
+                start: period.start.toISOString(),
+                end: period.end.toISOString(),
+            },
+            scheduled,
+            skipped,
+        };
+    }
+
+    /** The quarter asked for, or the last one that has ended. Never one still running. */
+    private periodFor(quarter: string | undefined, now: Date): PayoutPeriod {
+        if (!quarter) return lastCompletedQuarter(now);
+        const period = parsePayoutQuarter(quarter);
+        if (!period) {
+            throw AppError.badRequest(
+                `"${quarter}" is not a payout quarter. Use the form 2026-Q4.`,
+                FINANCE_ERROR_CODES.INVALID_PERIOD,
+            );
+        }
+        if (period.end.getTime() > now.getTime()) {
+            throw AppError.badRequest(
+                `${period.label} has not ended yet. A quarter is paid after its cutoff.`,
+                FINANCE_ERROR_CODES.INVALID_PERIOD,
+                { cutoff: period.end.toISOString() },
+            );
+        }
+        return period;
     }
 
     // ── Batch lifecycle ─────────────────────────────────────────────────────
@@ -593,6 +708,9 @@ export class RoyaltyPayoutService {
             entryCount: row.entryCount,
             thresholdApplied: row.thresholdApplied?.toFixed(2) ?? null,
             status: row.status,
+            periodLabel: row.periodLabel,
+            periodStart: row.payoutPeriodStart?.toISOString().slice(0, 10) ?? null,
+            periodEnd: row.payoutPeriodEnd?.toISOString().slice(0, 10) ?? null,
             scheduledAt: row.scheduledAt.toISOString(),
             approvedById: row.approvedById,
             approvedAt: row.approvedAt?.toISOString() ?? null,

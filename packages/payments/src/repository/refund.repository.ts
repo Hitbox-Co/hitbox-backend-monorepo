@@ -43,6 +43,18 @@ export class RefundRepository {
         });
     }
 
+    /** Every refund still in flight on these orders — finance holds their royalty back. */
+    findOpenForOrders(orderIds: string[]): Promise<Pick<RefundRequest, 'orderId' | 'orderLineId'>[]> {
+        if (orderIds.length === 0) return Promise.resolve([]);
+        return this.prisma.refundRequest.findMany({
+            where: {
+                orderId: { in: orderIds },
+                status: { in: ['REQUESTED', 'AWAITING_RETURN', 'APPROVED'] },
+            },
+            select: { orderId: true, orderLineId: true },
+        });
+    }
+
     findByGatewayRefundId(gatewayRefundId: string): Promise<RefundRequest | null> {
         return this.prisma.refundRequest.findFirst({ where: { gatewayRefundId } });
     }

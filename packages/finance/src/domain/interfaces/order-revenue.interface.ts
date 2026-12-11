@@ -1,8 +1,8 @@
 /**
  * The one synchronous question finance asks the orders module.
  *
- * Finance accrues royalties when a physical item is **claimed**, but the money
- * facts it needs — what the buyer actually paid, what the unit cost to make,
+ * Finance accrues royalties when a sale **settles** (the buyer's payment
+ * succeeds), whether or not the item is ever claimed, but the money facts it needs — what the buyer actually paid, what the unit cost to make,
  * which market and currency the sale settled in — belong to the order, and the
  * order belongs to another module. Rather than reaching into the `Order` table
  * (which would make finance un-extractable the moment orders becomes a
@@ -33,10 +33,19 @@ export interface OrderRevenueSnapshot {
     quantity: number;
 }
 
+/** One sold unit of a settled order: what royalty accrues on at the sale. */
+export interface SoldUnitRevenue extends OrderRevenueSnapshot {
+    /** The OrderLineUnit row. Null for an order from before unit rows existed. */
+    orderLineUnitId: string | null;
+    skuId: string | null;
+    /** When the sale settled (Order.paidAt). The return window runs from here. */
+    saleAt: Date;
+}
+
 export interface IOrderRevenueSource {
     /**
-     * The settled order that put this serialized unit in someone's hands, or
-     * null if there is none.
+     * The settled order that sold this serialized unit, or null if there is
+     * none. Kept for drill-downs; accrual itself now runs per order.
      *
      * Null is an ordinary answer, not an error: a unit can be claimed without
      * an order behind it (a giveaway, a promotional send, a support
@@ -47,4 +56,22 @@ export interface IOrderRevenueSource {
 
     /** Same snapshot, by order id — used when reversing a posted accrual. */
     findOrderRevenue(orderId: string): Promise<OrderRevenueSnapshot | null>;
+
+    /**
+     * Every unit a settled order sold, priced per unit, with the sale time.
+     * Units already taken back on a refund are left out. Empty when the order
+     * is not settled. This is what royalty accrues on, at the sale.
+     */
+    findAccruableUnitsForOrder(orderId: string): Promise<SoldUnitRevenue[]>;
+
+    /**
+     * Settled orders paid in [from, to), by id, a page at a time. The quarterly
+     * payout run walks these to accrue any sale whose event was missed.
+     */
+    listSettledOrderIds(input: {
+        from: Date | null;
+        to: Date;
+        afterId?: string | null;
+        take: number;
+    }): Promise<string[]>;
 }

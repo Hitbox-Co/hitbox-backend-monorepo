@@ -18,6 +18,9 @@ const payoutSelect = {
     gatewayPayoutRef: true,
     paidAt: true,
     failureReason: true,
+    payoutPeriodStart: true,
+    payoutPeriodEnd: true,
+    periodLabel: true,
     payeeArtist: { select: { id: true, name: true } },
     payeeOrganization: { select: { id: true, name: true } },
 } satisfies Prisma.RoyaltyPayoutSelect;

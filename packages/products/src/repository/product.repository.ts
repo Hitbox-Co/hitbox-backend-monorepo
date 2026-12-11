@@ -207,8 +207,9 @@ export type SkuUnitRow = Prisma.SkuGetPayload<{ select: typeof skuUnitSelect }>;
 /** Sales, claim and inventory aggregates for one drop. */
 export interface ProductPerformance {
     skuTotal: number;
-    claimed: number;
-    unclaimed: number;
+    /** Omitted (and not counted) for a claim-blind caller (an artist). */
+    claimed?: number;
+    unclaimed?: number;
     reservedHeld: number;
     reservedCommitted: number;
     orders: number;
@@ -563,8 +564,15 @@ export class ProductRepository {
      * Six counts in one round trip rather than six sequential queries — this
      * backs a single screen and the numbers must agree with each other, so
      * they are read together.
+     *
+     * `options.claims: false` (a claim-blind caller) skips the claim count and
+     * leaves `claimed`/`unclaimed` out of the result.
      */
-    async performance(productId: string): Promise<ProductPerformance> {
+    async performance(
+        productId: string,
+        options: { claims?: boolean } = {},
+    ): Promise<ProductPerformance> {
+        const withClaims = options.claims ?? true;
         const [
             skuTotal,
             claimed,
@@ -576,7 +584,9 @@ export class ProductRepository {
             wishlists,
         ] = await Promise.all([
             this.prisma.sku.count({ where: { productId } }),
-            this.prisma.sku.count({ where: { productId, claimedStatus: 'CLAIMED' } }),
+            withClaims
+                ? this.prisma.sku.count({ where: { productId, claimedStatus: 'CLAIMED' } })
+                : Promise.resolve(null),
             this.prisma.inventoryReservation.count({
                 where: { sku: { productId }, status: 'HELD' },
             }),
@@ -611,8 +621,7 @@ export class ProductRepository {
 
         return {
             skuTotal,
-            claimed,
-            unclaimed: skuTotal - claimed,
+            ...(claimed === null ? {} : { claimed, unclaimed: skuTotal - claimed }),
             reservedHeld,
             reservedCommitted,
             orders,

@@ -71,7 +71,7 @@ keeps the old threshold.
 | Column | Why |
 | --- | --- |
 | `skuId`, `claimId` (no FK) | What triggered the accrual. No foreign key so a revocation is never blocked by the ledger. |
-| `accrualKey` **UNIQUE** | The duplicate-accrual guard. `claim:<claimId>:rule:<ruleId>:payee:<payeeId>`. |
+| `accrualKey` **UNIQUE** | The duplicate-accrual guard. `sale:<orderLineUnitId>:rule:<ruleId>:payee:<payeeId>` (`claim:…` on entries from before December 2026). |
 | `payeeType`, `payeeArtistId`, `payeeOrganizationId` | Who is owed. An artist deal and a brand deal settle to different parties. |
 | `basis`, `percentage`, `grossRevenue`, `costOfGoods`, `netProfit` | The arithmetic, snapshotted, so the figure stays checkable after the price table changes. |
 | `status` `RoyaltyEntryStatus` | `ACCRUED → PENDING_PAYOUT → PAID`, plus `REVERSED`. |
@@ -180,3 +180,16 @@ Gateway **API keys are deliberately not declared here**. They live in the
 secrets manager; `PaymentGatewayConfig.credentialsRef` stores only a pointer,
 and the DTO refuses a value that looks like an actual key (`sk_…`, `whsec_…`)
 for exactly the reason that mistake is easy to make.
+
+## December 2026: accrual at the sale, quarterly payouts
+
+Migration `20261211100000_royalty_accrual_at_sale` (additive):
+
+| Change | Why |
+|---|---|
+| `RoyaltyLedgerEntry.orderLineUnitId` | The unit sold. Reversals match on it, because packing can swap the serialized unit on a line after the royalty accrued. |
+| `RoyaltyLedgerEntry.saleAt`, `eligibleAt` | When the sale settled, and when its 30-day return window closes and it may be paid. Index `(status, eligibleAt)`. |
+| `RoyaltyPayout.periodLabel` | The quarter a batch pays (`2026-Q4`), alongside the existing `payoutPeriodStart` / `payoutPeriodEnd`. |
+| Partial unique index `RoyaltyPayout_live_period_key` | One live batch per payee, currency and quarter, so the quarterly job cannot pay twice. FAILED / CANCELLED batches do not count. |
+| Backfill | `saleAt` / `eligibleAt` on existing original entries from their order's `paidAt` (else `placedAt`); `eligibleAt = accruedAt` on existing deductions; `orderLineUnitId` matched by order and sku. Existing payouts are untouched. |
+

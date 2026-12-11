@@ -1,4 +1,4 @@
-import { AppError } from '@hitbox/shared';
+import { AppError, isClaimBlind } from '@hitbox/shared';
 import { SKUS_ERROR_CODES } from '../constants/skus.constant';
 
 /**
@@ -147,6 +147,15 @@ export interface SkuAccess {
      */
     canManageUnits: boolean;
     /**
+     * False for a claim-blind caller (an artist: any `brand-artist-record:*:own`
+     * grant and no `collectible-instance:*:global`). Such a caller is never
+     * told whether a unit is claimed: `claimedStatus`, `byClaimedStatus`, the
+     * `claimedStatus`/`hasOwner` filters and the `flagged` edit are withheld,
+     * and refusals that depend on the claim state use a generic message.
+     * See docs/finance/artist-payouts-and-claim-visibility.md.
+     */
+    claimVisible: boolean;
+    /**
      * Organizations every query must be confined to, or null for an
      * unrestricted caller. Derived from the caller's own ORG assignments.
      */
@@ -201,6 +210,7 @@ export function buildSkuAccess(principal: SkuPrincipal): SkuAccess {
         canSeeMoney: resolveAccess(principal, 'payment-royalty') !== null,
         canManageTags: resolveAccess(principal, 'nfc-tag-claim', 'manage') !== null,
         canManageUnits: resolveAccess(principal, 'collectible-instance', 'manage') !== null,
+        claimVisible: !isClaimBlind(principal.permissions, 'collectible-instance'),
         organizationIds,
     };
 }

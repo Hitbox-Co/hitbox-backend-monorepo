@@ -9,7 +9,7 @@ import {
     FINANCE_EVENTS,
 } from '../constants/finance.constant';
 import type { FinanceAccess } from '../domain/finance-access';
-import { requireManage } from '../domain/finance-access';
+import { FinanceScope, requireManage } from '../domain/finance-access';
 import type { IFinanceAuditRecorder } from '../domain/interfaces/audit-recorder.port';
 import {
     adjustmentScope,
@@ -72,22 +72,28 @@ export class FinanceLedgerService {
             page: query.page,
             limit: query.limit,
             total,
-            items: items.map((row) => this.toEntryView(row)),
+            items: items.map((row) => this.toEntryView(row, access)),
         };
     }
 
-    /** One entry, plus every correction posted against it. */
+    /**
+     * One entry, plus every correction posted against it. An artist reading
+     * their own entry gets no corrections: a return's money side is internal.
+     */
     async getRoyaltyEntry(
         id: string,
         access: FinanceAccess,
     ): Promise<RoyaltyEntryView & { adjustments: AdjustmentView[] }> {
         const entry = await this.requireEntryInScope(id, access);
+        if (access.scope === FinanceScope.OWN) {
+            return { ...this.toEntryView(entry, access), adjustments: [] };
+        }
         const adjustments = await this.deps.financeLedger.adjustmentsFor(
             'ROYALTY_LEDGER_ENTRY',
             id,
         );
         return {
-            ...this.toEntryView(entry),
+            ...this.toEntryView(entry, access),
             adjustments: adjustments.map((row) => this.toAdjustmentView(row)),
         };
     }
@@ -500,13 +506,18 @@ export class FinanceLedgerService {
 
     // ── views ───────────────────────────────────────────────────────────────
 
-    private toEntryView(row: RoyaltyEntryRow): RoyaltyEntryView {
+    /**
+     * An artist's own view (OWN scope) leaves out the unit and the claim — an
+     * artist must not learn which items are claimed — and shows a sale cancelled
+     * by a return as RETURNED, with no adjustment trail.
+     */
+    private toEntryView(row: RoyaltyEntryRow, access: FinanceAccess): RoyaltyEntryView {
+        const own = access.scope === FinanceScope.OWN;
         return {
             id: row.id,
             orderId: row.orderId,
             ruleId: row.ruleId,
-            skuId: row.skuId,
-            claimId: row.claimId,
+            ...(own ? {} : { skuId: row.skuId, claimId: row.claimId }),
             payee: {
                 type: row.payeeType,
                 artistId: row.payeeArtistId,
@@ -523,9 +534,11 @@ export class FinanceLedgerService {
             amount: row.amount.toFixed(2),
             currency: row.currency,
             entryType: row.entryType,
-            status: row.status,
-            adjustsEntryId: row.adjustsEntryId,
+            status: own && row.status === 'REVERSED' ? 'RETURNED' : row.status,
+            adjustsEntryId: own ? null : row.adjustsEntryId,
             payoutId: row.payoutId,
+            saleAt: row.saleAt?.toISOString() ?? null,
+            payableFrom: row.eligibleAt?.toISOString() ?? null,
             accruedAt: row.accruedAt.toISOString(),
             paidAt: row.paidAt?.toISOString() ?? null,
             createdAt: row.createdAt.toISOString(),

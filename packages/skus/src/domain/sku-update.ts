@@ -184,11 +184,18 @@ export function assertFieldsWritable(changes: SkuUpdateChanges, access: SkuAcces
         refused.push(...unitFields);
     }
 
+    // `flagged` writes `claimedStatus`, and both its refusals and its result
+    // (unflagging lands on CLAIMED or UNCLAIMED) answer "is this unit claimed".
+    // A claim-blind caller (an artist) is never told that, so may not use it.
+    if (changes.flagged !== undefined && !access.claimVisible && !refused.includes('flagged')) {
+        refused.push('flagged');
+    }
+
     if (refused.length === 0) return;
     throw AppError.forbidden(
         `You may not change ${refused.join(', ')} on a serialized unit. ` +
         'Tag custody fields require nfc-tag-claim:manage; the rest require ' +
-        'collectible-instance:manage.',
+        'collectible-instance:manage; flagged is not available to artists.',
         SKUS_ERROR_CODES.UPDATE_FORBIDDEN,
     );
 }
@@ -218,12 +225,18 @@ export function assertChangesUsable(changes: SkuUpdateChanges): void {
  * Returns rather than throws so the batch path can collect every refusal and
  * report them together — an operator editing 400 units wants the whole list,
  * not the first row that failed.
+ *
+ * `options.claimVisible: false` (a claim-blind caller, i.e. an artist) keeps
+ * every refusal but words the ones that depend on the claim state generically,
+ * so the message never names the unit's `claimedStatus`.
  */
 export function planSkuUpdate(
     target: SkuUpdateTarget,
     changes: SkuUpdateChanges,
     now: Date,
+    options: { claimVisible?: boolean } = {},
 ): SkuUpdateOutcome {
+    const claimVisible = options.claimVisible ?? true;
     const patch: Record<string, unknown> = {};
     const before: Record<string, unknown> = {};
     const after: Record<string, unknown> = {};
@@ -243,6 +256,9 @@ export function planSkuUpdate(
     if (changes.archived !== undefined) {
         if (changes.archived) {
             if (target.claimedStatus !== ClaimedStatus.UNCLAIMED) {
+                if (!claimVisible) {
+                    return { ok: false, problem: 'cannot be archived in its current state' };
+                }
                 return {
                     ok: false,
                     problem:
@@ -311,7 +327,13 @@ export function planSkuUpdate(
     // ── Freeze / unfreeze ───────────────────────────────────────────────────
     if (changes.flagged !== undefined) {
         const outcome = applyFlag(target, changes.flagged);
-        if (!outcome.ok) return outcome;
+        if (!outcome.ok) {
+            // Defence in depth: assertFieldsWritable already refuses `flagged`
+            // to a claim-blind caller.
+            return claimVisible
+                ? outcome
+                : { ok: false, problem: 'cannot be frozen or released in its current state' };
+        }
         set('claimedStatus', target.claimedStatus, outcome.next);
     }
 

@@ -226,6 +226,8 @@ describe('process: the order, the books and the royalty', () => {
         expect(t.royalties.reverseForOrder).toHaveBeenCalledTimes(1);
         expect(t.royalties.reverseForOrder).toHaveBeenCalledWith(expect.objectContaining({
             orderId: 'o1', skuIds: ['sku-1', 'sku-2'], reasonCode: 'REFUND_REVERSAL',
+            // By unit row too: packing can swap the sku on a unit after the royalty accrued at the sale.
+            orderLineUnitIds: ['u1', 'u2'],
         }));
     });
 

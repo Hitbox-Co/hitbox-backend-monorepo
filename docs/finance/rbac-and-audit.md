@@ -96,7 +96,7 @@ for why.
 | Event type | Severity | Written when |
 | --- | --- | --- |
 | `payment.settle` | CRITICAL | A charge settles, or a parked transaction is reviewed |
-| `royalty.accrue` | INFO | A royalty accrues at a claim |
+| `royalty.accrue` | INFO | A royalty accrues at a sale |
 | `royalty.rule.change` | CRITICAL | A rule is created or closed |
 | `royalty.payout.schedule` | WARNING | Entries are batched |
 | `royalty.payout.execute` | CRITICAL | A batch is approved, paid or failed |

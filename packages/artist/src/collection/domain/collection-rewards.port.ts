@@ -28,7 +28,8 @@ export interface CollectionRewardView {
     isActive: boolean;
     archivedAt: string | null;
     items: CollectionRewardItem[];
-    unlockedCount: number;
+    // No unlock count: it is claim-derived, and artists never see claim status
+    // (docs/finance/artist-payouts-and-claim-visibility.md).
     requiredDrops: number;
     /**
      * HitBox switched it off or removed it. While `locked`, switching it on or

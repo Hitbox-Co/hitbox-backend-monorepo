@@ -1414,11 +1414,13 @@ model RoyaltyRule {
 ///
 /// Three things make this table the spine of the royalty system:
 ///
-///   **It is accrued at claim, not at payment.** `claimId` / `skuId` record
-///   which physical item's claim triggered it; an order that is paid but never
-///   claimed owes nothing. Those two are plain ids with no foreign key — the
-///   ledger must stay readable and summable after a claim is revoked, and a
-///   revocation that failed on an FK check would leave money unaccounted for.
+///   **It is accrued at the sale, not at the claim.** The artist earns their
+///   share when the buyer's payment settles, whether or not the item is ever
+///   claimed. `orderLineUnitId` / `skuId` record which sold unit it is for;
+///   `eligibleAt` is when the 30-day return window closes and the entry may be
+///   paid out. `claimId` is set only on entries from before this change, which
+///   accrued at the claim. All three are plain ids with no foreign key — the
+///   ledger must stay readable and summable after a unit or claim changes.
 ///
 ///   **It carries its own arithmetic.** `grossRevenue`, `costOfGoods`,
 ///   `netProfit`, `basis` and `percentage` are snapshots taken at accrual, so
@@ -1443,12 +1445,17 @@ model RoyaltyLedgerEntry {
   rule           RoyaltyRule     @relation(fields: [ruleId], references: [id])
 
   // ── What triggered it ─────────────────────────────────────────────────────
-  /// The serialized unit whose claim accrued this. No FK — see the note above.
+  /// The serialized unit sold. No FK — see the note above. Packing can swap the
+  /// unit on an order line, so `orderLineUnitId` is what reversals match on.
   skuId          String?         @db.Uuid
-  /// The SkuClaim that triggered accrual. No FK, same reason.
+  /// Legacy: the SkuClaim that triggered accrual before accrual moved to the
+  /// sale. Null on every entry accrued at sale. No FK, same reason.
   claimId        String?         @db.Uuid
-  /// `claim:<claimId>:rule:<ruleId>` for an accrual, `reversal:<entryId>` for a
-  /// reversal. Unique, which is what makes accrual safe to retry.
+  /// The OrderLineUnit this entry is for (entries accrued at sale). No FK.
+  orderLineUnitId String?        @db.Uuid
+  /// `sale:<orderLineUnitId>:rule:<ruleId>:payee:<payeeId>` for an accrual
+  /// (`claim:…` on legacy rows), `reversal:<entryId>` for a reversal or a
+  /// late-return deduction. Unique, which is what makes accrual safe to retry.
   accrualKey     String          @unique
 
   // ── Who is owed ───────────────────────────────────────────────────────────
@@ -1475,6 +1482,13 @@ model RoyaltyLedgerEntry {
   payoutId       String?         @db.Uuid
   payout         RoyaltyPayout?  @relation(fields: [payoutId], references: [id])
   accruedAt      DateTime
+  /// When the sale settled (Order.paidAt). The return window runs from here.
+  saleAt         DateTime?
+  /// When this entry may first be paid out: saleAt + 30 days (the return
+  /// window) for a sale, the posting time for a late-return deduction. Null
+  /// only on rows the backfill could not date; the payout run treats null as
+  /// immediately eligible.
+  eligibleAt     DateTime?
   paidAt         DateTime?
   createdAt      DateTime
   /// The BlockchainLedger entry this accrual was triggered by. A plain id with
@@ -1491,6 +1505,9 @@ model RoyaltyLedgerEntry {
   @@index([claimId])
   /// Batch membership, for the payout statement.
   @@index([payoutId])
+  /// The quarterly payout run: ACCRUED entries whose return window has closed.
+  @@index([status, eligibleAt])
+  @@index([orderLineUnitId])
 }
 
 /// One payout batch: the money that actually leaves the platform for one
@@ -1538,6 +1555,11 @@ model RoyaltyPayout {
   /// question a statement has to answer without re-reading 45 rows.
   payoutPeriodStart     DateTime? @db.Date
   payoutPeriodEnd       DateTime? @db.Date
+  /// The quarter this batch pays, e.g. `2026-Q4`. Null on batches from before
+  /// payouts became quarterly. A live batch (not FAILED / CANCELLED) is unique
+  /// per payee, currency and period — a partial unique index in the migration,
+  /// because Prisma cannot express the WHERE clause.
+  periodLabel           String?   @db.VarChar(10)
   /// Why it was approved, alongside the existing `approvedById`/`approvedAt`.
   approvalReason        String?
   /// Approving a payout and instructing the transfer are two acts, often by
@@ -2034,8 +2056,8 @@ model Order {
   termsAcceptedAt DateTime?
   /// The SkuClaim that took ownership of this order's unit, and when.
   /// Payment and ownership are decoupled: an order is PAID on day 1 and may be
-  /// claimed on day 6, or never. Royalty accrues at the claim, so this is the
-  /// column that says whether this order has earned anyone anything yet.
+  /// claimed on day 6, or never. Provenance only: the artist's royalty accrues
+  /// at the sale, not at the claim, so this column says nothing about payouts.
   /// Deliberately NOT a foreign key — claims owns that record and a revocation
   /// must never be blocked by an order row pointing at it.
   claimId         String?   @db.Uuid

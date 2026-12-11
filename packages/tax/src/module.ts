@@ -101,8 +101,9 @@ export interface TaxModule {
  * The one subscription is the important line in this file: invoices are issued
  * on **settlement**, not on claim. Tax is due on the supply, and the supply
  * happens when the buyer pays and the goods go out — an order paid in March and
- * claimed in April belongs on March's GSTR-1. That is the one place this module
- * deliberately differs from finance, which accrues at the claim.
+ * claimed in April belongs on March's GSTR-1. Finance accrues the artist's
+ * royalty at the same moment (the sale), and pays it quarterly once the return
+ * window has closed.
  */
 export function createTaxModule(deps: TaxModuleDeps): TaxModule {
     const logger = createModuleLogger(TAX_MODULE);

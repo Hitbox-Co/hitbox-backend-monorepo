@@ -285,15 +285,8 @@ export class DropContentService {
 
     private async views(rows: DropContentRow[]): Promise<ArtistDropContentView[]> {
         const ids = rows.map((row) => row.id);
-        const [holders, opened] = await Promise.all([
-            this.deps.drops.holderCounts(rows.map((row) => ({
-                id: row.id,
-                dropId: row.productId!,
-                tier: tierOf(row),
-                serials: serialsOf(row),
-            }))),
-            this.deps.drops.openedCounts(ids),
-        ]);
+        // No holder count: it is claim-derived, and this is the artist's view.
+        const opened = await this.deps.drops.openedCounts(ids);
         return Promise.all(rows.map(async (row) => ({
             id: row.id,
             publicCode: row.publicCode,
@@ -308,7 +301,6 @@ export class DropContentService {
             // The artist previews their own files, so they get links.
             items: await itemViews(row.contentBundleItems, this.deps.media, true),
             itemCounts: itemCounts(row.contentBundleItems),
-            holders: holders.get(row.id) ?? 0,
             openedBy: opened.get(row.id) ?? 0,
             moderation: {
                 locked: row.moderationLockedAt != null,

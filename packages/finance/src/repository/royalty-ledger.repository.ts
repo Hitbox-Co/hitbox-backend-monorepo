@@ -8,6 +8,7 @@ const entrySelect = {
     ruleId: true,
     skuId: true,
     claimId: true,
+    orderLineUnitId: true,
     accrualKey: true,
     payeeType: true,
     payeeArtistId: true,
@@ -24,6 +25,8 @@ const entrySelect = {
     adjustsEntryId: true,
     payoutId: true,
     accruedAt: true,
+    saleAt: true,
+    eligibleAt: true,
     paidAt: true,
     createdAt: true,
     // Resolved at the database so a page of 20 entries does not become 20
@@ -99,8 +102,12 @@ export class RoyaltyLedgerRepository {
             take: number;
         },
     ): Promise<{ total: number; items: RoyaltyEntryRow[] }> {
+        // The scope filter is ANDed, never spread: a query parameter must not be
+        // able to overwrite a condition the caller's grant imposes (an artist's
+        // view is limited to original sale entries, and `?entryType=` must not
+        // undo that).
         const where: Prisma.RoyaltyLedgerEntryWhereInput = {
-            ...query.scopeFilter,
+            AND: [query.scopeFilter],
             ...(query.status ? { status: query.status } : {}),
             ...(query.entryType ? { entryType: query.entryType } : {}),
             ...(query.currency ? { currency: query.currency } : {}),
@@ -160,17 +167,25 @@ export class RoyaltyLedgerRepository {
         }));
     }
 
-    /** Every ACCRUED entry for one payee in one currency, oldest first. */
+    /**
+     * Every ACCRUED entry for one payee in one currency whose return window has
+     * closed before `cutoff` (the end of the payout quarter), oldest first.
+     * Sales still inside their 30-day window stay behind for a later quarter.
+     * Negative deductions are payable from when they were posted. A null
+     * `eligibleAt` (a row the migration could not date) counts as eligible.
+     */
     eligibleEntries(filter: {
         payeeArtistId: string | null;
         payeeOrganizationId: string | null;
         currency: Prisma.RoyaltyLedgerEntryWhereInput['currency'];
+        cutoff: Date;
     }): Promise<RoyaltyEntryRow[]> {
         return this.prisma.royaltyLedgerEntry.findMany({
             where: {
                 status: 'ACCRUED',
                 payoutId: null,
                 currency: filter.currency,
+                OR: [{ eligibleAt: null }, { eligibleAt: { lt: filter.cutoff } }],
                 ...(filter.payeeArtistId ? { payeeArtistId: filter.payeeArtistId } : {}),
                 ...(filter.payeeOrganizationId
                     ? { payeeOrganizationId: filter.payeeOrganizationId }
@@ -233,16 +248,17 @@ export class RoyaltyLedgerRepository {
      * balance is the sum of both — which is what makes the correction visible
      * in the trail instead of looking like the sale never happened.
      *
-     * Refuses an entry that is already PAID: money that has left the platform
-     * is recovered by a new negative accrual against future earnings, not by
-     * rewriting a settled payout.
+     * Only an ACCRUED entry (not in any payout) can be reversed. One that is
+     * already PAID or sits in a scheduled batch is a late return: it is
+     * deducted from the next quarterly payout by a new negative entry instead,
+     * so neither a settled payout nor a batch awaiting approval is rewritten.
      */
     async markReversed(
         entryId: string,
         tx: Prisma.TransactionClient,
     ): Promise<number> {
         const result = await tx.royaltyLedgerEntry.updateMany({
-            where: { id: entryId, status: { in: ['ACCRUED', 'PENDING_PAYOUT'] } },
+            where: { id: entryId, status: 'ACCRUED', payoutId: null },
             data: { status: 'REVERSED', payoutId: null },
         });
         return result.count;
@@ -257,13 +273,23 @@ export class RoyaltyLedgerRepository {
         });
     }
 
-    /** Entries accrued against one claim — the claim-revocation path's. */
-    findByClaim(claimId: string): Promise<RoyaltyEntryRow[]> {
-        return this.prisma.royaltyLedgerEntry.findMany({
-            where: { claimId },
-            select: entrySelect,
-            orderBy: { accruedAt: 'asc' },
-        });
+    /**
+     * How many of an artist's sold units came back on a return: original sale
+     * entries cancelled or deducted because of a refund. Disputes and manual
+     * corrections are not returns and are not counted. This number is what the
+     * artist sees; the money side of a return never is.
+     */
+    async returnsCountForArtist(artistId: string, currency?: string): Promise<number> {
+        const rows = await this.prisma.$queryRaw<{ count: bigint }[]>`
+            SELECT COUNT(DISTINCT a."targetId") AS count
+            FROM "AdjustmentEntry" a
+            JOIN "RoyaltyLedgerEntry" e ON e."id" = a."targetId"
+            WHERE a."targetType" = 'ROYALTY_LEDGER_ENTRY'
+              AND a."reasonCode" = 'REFUND_REVERSAL'
+              AND e."entryType" = 'ORIGINAL'
+              AND e."payeeArtistId" = ${artistId}::uuid
+              AND (${currency ?? null}::text IS NULL OR e."currency"::text = ${currency ?? null}::text)`;
+        return Number(rows[0]?.count ?? 0);
     }
 
     /** Resolves a user to the artist profile they own, for OWN-scoped reads. */

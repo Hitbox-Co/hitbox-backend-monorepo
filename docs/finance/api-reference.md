@@ -153,46 +153,58 @@ user account.*
 An artist has **read-only** access to their own earnings. There is no endpoint
 in this module an artist can write to.
 
+> Since December 2026 an artist's views never show claim status, the money side
+> of a return, a deduction or a negative figure. They show the **number** of
+> returns. See [artist-payouts-and-claim-visibility.md](artist-payouts-and-claim-visibility.md).
+
 ### `GET /admin/finance/balances`
 What they have earned, are owed, and have been paid, per currency — and whether
 they have reached their payout threshold. This is the artist's earnings screen.
+`returns` is how many of their sold units came back. There is no `reversed`
+amount, and `outstanding` is never below zero.
 
 ```jsonc
 { "data": [{
   "payeeType": "ARTIST", "payeeId": "…", "currency": "USD",
   "accrued": "506.25", "pendingPayout": "0.00", "paid": "1200.00",
-  "reversed": "11.25", "outstanding": "506.25", "entryCount": 45,
+  "outstanding": "506.25", "entryCount": 45, "returns": 2,
   "threshold": "500.00", "thresholdMet": true
 }]}
 ```
 
 ### `GET /admin/finance/royalty-entries`
-Every accrual, with the arithmetic that produced it. Filters: `status`,
-`entryType`, `currency`, `orderId`, `payoutId`, `from`, `to`.
+Every sale accrual, with the arithmetic that produced it. Original sale entries
+only (no deductions). A sale cancelled by a return shows `status: "RETURNED"`.
+`payableFrom` is when its 30-day return window closes. Filters: `status`,
+`currency`, `orderId`, `payoutId`, `from`, `to`.
 
 Passing `?artistId=` belonging to someone else returns an empty page — the
 filter is applied *on top of* the scope clause, never in place of it.
 
 ### `GET /admin/finance/royalty-entries/:entryId`
-One entry plus every adjustment posted against it — the traceability view:
+One entry. For staff, plus every adjustment posted against it (the
+traceability view); for an artist `adjustments` is always empty, and
+`skuId` / `claimId` are not returned:
 
 ```jsonc
 { "data": {
-  "id": "…", "orderId": "…", "claimId": "…", "skuId": "…",
+  "id": "…", "orderId": "…", "claimId": "…", "skuId": "…",   // staff only
   "payee": { "type": "ARTIST", "artistId": "…", "name": "LeBron James" },
   "calculation": { "basis": "NET_PROFIT", "percentage": "15",
                    "grossRevenue": "100.00", "costOfGoods": "25.00",
                    "netProfit": "75.00" },
   "amount": "11.25", "currency": "USD",
   "entryType": "ORIGINAL", "status": "ACCRUED",
-  "accruedAt": "2026-09-06T15:15:00.000Z", "paidAt": null,
+  "saleAt": "2026-09-01T14:16:00.000Z", "payableFrom": "2026-10-01T14:16:00.000Z",
+  "accruedAt": "2026-09-01T14:16:00.000Z", "paidAt": null,
   "adjustments": [ … ]
 }}
 ```
 
 ### `GET /admin/finance/payouts` · `GET /admin/finance/payouts/:payoutId`
-Their own payout batches: amount, `entryCount`, status, `paidAt`, and the
-provider's payout reference.
+Their own quarterly payout batches: amount actually paid, `periodLabel`
+(`2026-Q3`), `periodStart` / `periodEnd`, `entryCount`, status, `paidAt`, and
+the provider's payout reference.
 
 ### Endpoints an artist can reach, but that will not show what they expect
 
@@ -332,12 +344,18 @@ three-way deal can be fixed without cancelling the other two payees' earnings.
 | `POST` | `/payouts/:payoutId/fail` | `payment-royalty:manage:global` |
 
 ```jsonc
-// POST /payouts/schedule — with no body, sweeps every payee at their own threshold
-{ "artistId": "uuid", "currency": "USD",
+// POST /payouts/schedule — the quarterly payout (also run by `pnpm jobs:royalty-quarterly-payout`).
+// With no body: the last quarter that has ended, every payee at their own threshold.
+// Pays sales whose 30-day return window closed before the quarter's cutoff, net of
+// returns and of deductions for late returns. A quarter still running → 400 FINANCE_INVALID_PERIOD.
+{ "quarter": "2026-Q3",           // calendar quarter, UTC
+  "artistId": "uuid", "currency": "USD",
   "thresholdOverride": "100.00",  // explicit, never a default
   "dryRun": true }                // preview without writing
 
-// → { "data": { "scheduled": [ … ], "skipped": [ { "payeeId", "reason" } ] } }
+// → { "data": { "period": { "label": "2026-Q3", "start": "…", "end": "…" },
+//               "scheduled": [ … ], "skipped": [ { "payeeId", "reason" } ] } }
+// A payee already scheduled for that quarter is skipped (one live batch per payee, currency and quarter).
 
 // POST /payouts/:id/execute
 { "gatewayPayoutRef": "po_1abc…", "paidAt": "2026-11-05T…" }

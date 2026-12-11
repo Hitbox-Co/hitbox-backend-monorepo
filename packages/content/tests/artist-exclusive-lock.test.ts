@@ -72,7 +72,8 @@ function build(options: { current: number[]; units: LockedUnit[] }) {
         },
     };
     const drops = new DropContentRepository(prisma as never);
-    drops.holderCounts = async () => new Map() as never;
+    // Claim-derived; the artist view must never run it.
+    drops.holderCounts = async () => { throw new Error('holderCounts must not run on the artist path'); };
     drops.openedCounts = async () => new Map() as never;
     drops.listForDrop = async () => [];
     const service = new DropContentService({ content: {} as never, drops });
@@ -90,6 +91,30 @@ describe('artist panel: claimed units are locked out of serial-list changes', ()
             message: expect.stringContaining('#7'),
         });
         expect(env.serials()).toEqual([1]);
+    });
+
+    it('never tells the artist the claim status: generic message, serials only', async () => {
+        const env = build({
+            current: [1],
+            units: [
+                locked(7, { claimedStatus: 'CLAIMED', owned: true }),
+                locked(4, { claimedStatus: 'FLAGGED' }),
+            ],
+        });
+        const error = await env.service
+            .update({ dropId: DROP, bundleId: TIER, serialNumbers: [1, 4, 7] })
+            .catch((e: unknown) => e as { statusCode: number; code: string; message: string; details: unknown });
+        expect(error).toMatchObject({ statusCode: 409, code: 'DROP_CONTENT_UNIT_CLAIMED' });
+        expect(error.message).toBe('Units #4, #7 cannot be assigned to this tier.');
+        expect(error.details).toEqual({ units: [{ serialNumber: 4 }, { serialNumber: 7 }] });
+        expect(JSON.stringify(error.details)).not.toMatch(/CLAIMED|FLAGGED|owned|sku-/);
+    });
+
+    it('says "Unit" for a single serial', async () => {
+        const env = build({ current: [1], units: [locked(7, { owned: true })] });
+        await expect(
+            env.service.update({ dropId: DROP, bundleId: TIER, serialNumbers: [1, 7] }),
+        ).rejects.toMatchObject({ message: 'Unit #7 cannot be assigned to this tier.' });
     });
 
     it('refuses to remove a unit that is already owned', async () => {

@@ -571,6 +571,7 @@ export const listSkusQuerySchema = z.object({
     hasVariant: booleanish.optional(),
 
     // ── Which units ─────────────────────────────────────────────────────────
+    /** Refused (400) for a claim-blind caller (an artist), like `hasOwner`. */
     claimedStatus: csvEnum(ClaimedStatus).optional(),
     tagLifecycleState: csvEnum(TagLifecycleState).optional(),
     serialFrom: z.coerce.number().int().min(1).optional(),
@@ -592,7 +593,10 @@ export const listSkusQuerySchema = z.object({
 
     // ── Ownership — gated on `buyer-profile` at FULL visibility ─────────────
     ownerId: z.string().uuid().optional(),
-    /** Ungated: `claimedStatus=CLAIMED` already answers the same question. */
+    /**
+     * Not gated on `buyer-profile`: `claimedStatus=CLAIMED` already answers the
+     * same question. Refused (400) for a claim-blind caller, like `claimedStatus`.
+     */
     hasOwner: booleanish.optional(),
 
     // ── Lifecycle ───────────────────────────────────────────────────────────
@@ -641,7 +645,8 @@ export interface SkuListItem {
     skuId: string;
     skuCode: string;
     serialNumber: number;
-    claimedStatus: ClaimedStatus;
+    /** Omitted for a claim-blind caller (an artist): they never see claim state. */
+    claimedStatus?: ClaimedStatus;
     variantId: string | null;
     isActive: boolean;
     archivedAt: string | null;
@@ -716,7 +721,8 @@ export interface SkuDetail extends SkuListItem {
 export interface SkuSummary {
     productId: string;
     total: number;
-    byClaimedStatus: Record<string, number>;
+    /** Omitted for a claim-blind caller (an artist). */
+    byClaimedStatus?: Record<string, number>;
     /** Gated on `nfc-tag-claim` — omitted entirely otherwise. */
     byTagLifecycleState?: Record<string, number>;
     tagged?: number;

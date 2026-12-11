@@ -129,11 +129,16 @@ block is omitted from their metrics rollup.
 | **HITBOX_FINANCE_ADMIN** | ⚠️ envelope only | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | **BRAND_ADMIN** | ✅ own org only | ❌ | ❌ | ✅ own drops | ❌ | ❌ | ❌ | ❌ |
 | **BRAND_EMPLOYEE** | ✅ own org only | ❌ | ❌ | ✅ own drops | ❌ | ❌ | ❌ | ❌ |
-| **ARTIST** | ✅ own org only | ❌ | ❌ | ✅ own drops | ❌ | ❌ | ❌ | ❌ |
+| **ARTIST** | ❌ `403` ¹ | ❌ | ❌ | ✅ own drops | ❌ | ❌ | ❌ | ❌ |
 | **BUYER_COLLECTOR** | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | **HITBOX_PLATFORM_ENGINEER** | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | **HITBOX_FULL_STACK_ENGINEER** | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | **VENDOR** | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+
+¹ The artist's only reporting grant is `reports-dashboards:read:own`, and the
+metrics route names no owner, so the guard refuses it. The rollup carries
+`claimed`/`unclaimed`, which artists are never shown in any case
+([finance/artist-payouts-and-claim-visibility.md](../finance/artist-payouts-and-claim-visibility.md)).
 
 `VENDOR` reaches none of these routes. It books consignments and manifests
 through its own portal, confined to its vendor and its assigned drops —

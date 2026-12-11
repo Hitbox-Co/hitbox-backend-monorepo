@@ -500,6 +500,16 @@ record plus performance aggregates plus a paginated page of serialized SKU
 units, in one call. Catalog CRUD is `POST`/`PATCH`/`DELETE` on the same base.
 Both in [admin-write-apis.md 3](admin-write-apis.md).
 
+> **Artists never get claim status.** For an artist (claim-blind caller, see
+> [admin-api-reference.md](admin-api-reference.md)) the dashboard inventory rows
+> carry `sold` (= committed + claimed) and `available` but no `claimed` or
+> `committed`; the overview has no `provenance` and no
+> `content.unlocksThisPeriod`. On the detail screen `performance` has no
+> `claimed`/`unclaimed`, units have no `claimedStatus`, `ownerId`,
+> `ownerEmail`, `ownerHandle`, `tagLifecycleState` or `lastTapCounter`, and
+> `?claimedStatus=` is a 400 `PRODUCTS_FILTER_NOT_ALLOWED`. Brand admins,
+> brand employees and staff see every field.
+
 > ⚠ **The write routes moved.** `POST`/`PATCH`/`DELETE /api/v1/products`
 > previously sat behind `requireAuth` alone — any signed-in buyer could create
 > or archive a drop. They now live at `/api/v1/admin/products` behind a

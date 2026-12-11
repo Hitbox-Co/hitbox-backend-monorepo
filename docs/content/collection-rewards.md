@@ -152,7 +152,6 @@ the screen can replace its state with `data`.
       { "id": "…", "kind": "IMAGE", "title": "Tour poster", "position": 2, "…": "…" }
     ],
     "itemCounts": { "VIDEO": 1, "AUDIO": 1, "GIF": 0, "IMAGE": 1 },
-    "unlockedCount": 14,
     "requiredDrops": 3,
     "createdAt": "2026-11-03T10:00:00.000Z",
     "updatedAt": "2026-11-03T10:20:00.000Z"
@@ -164,11 +163,14 @@ the screen can replace its state with `data`.
 |---|---|
 | `status` | `ON`: buyers unlock and open it. `OFF`: paused. `REMOVED`: deleted; restore it with `PUT`. |
 | `moderation` | `{ locked, reason, lockedAt }`. `locked` is `true` when **HitBox** switched it off or removed it. You can still edit it, but you can't switch it on or restore it until HitBox lifts the lock. Show the `reason`. ([admin-rewards-api.md 5](admin-rewards-api.md#5-what-the-artist-and-buyers-see)) |
-| `unlockedCount` | Buyers who have it unlocked right now |
 | `requiredDrops` | How many released drops a buyer must collect |
 | `items[].url` | Signed preview link for the artist, valid for `expiresIn` seconds. Don't store it. |
 | `items[].kind` | `VIDEO`, `AUDIO`, `GIF` or `IMAGE` |
 | `items[].title` | Your title, or the file name if you didn't give one |
+
+There is no `unlockedCount` here: unlocks follow claims, and the artist never
+sees claim status ([design](../finance/artist-payouts-and-claim-visibility.md)).
+The HitBox admin view ([admin-rewards-api.md](admin-rewards-api.md)) keeps it.
 
 ### 3.2 `PUT …/reward`
 
@@ -462,7 +464,7 @@ own-scope collection grants, and buyers use `content-unlock:read:own`.
 ## 9. Frontend checklists
 
 **Artist panel: a "Reward" tab on each collection**
-- [ ] `GET …/reward`. If `data` is `null`, show "Add a reward". Otherwise show the name, status badge (`ON`/`OFF`/`REMOVED`), `unlockedCount` and "Collect all `requiredDrops` drops to unlock".
+- [ ] `GET …/reward`. If `data` is `null`, show "Add a reward". Otherwise show the name, status badge (`ON`/`OFF`/`REMOVED`) and "Collect all `requiredDrops` drops to unlock".
 - [ ] Create/edit form → `PUT …/reward`, with an on/off switch → `isActive`.
 - [ ] "Remove reward" → `DELETE …/reward`. For `REMOVED`, offer "Restore" (a `PUT` with the name).
 - [ ] Upload: pick a file → `POST …/items/upload-url` with `file.size` → `PUT` the file to `uploadUrl` with `requiredHeaders` (show progress) → `POST …/items` with `assetId` and an optional title.

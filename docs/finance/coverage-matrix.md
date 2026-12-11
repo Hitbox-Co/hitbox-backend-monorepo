@@ -32,7 +32,7 @@ table records which entries, who approved, or what the provider did.
 | --- | --- | --- |
 | Immutability — no deletion, corrections via adjustment entries | Done | `AdjustmentEntry`; ledger rows never edited except status; reversal writes a new row pointing at the original; `PAID` entries get a negative clawback rather than a rewrite |
 | Idempotency — webhooks guard duplicates | Done | Provider event id is the PRIMARY KEY; `accrualKey` and `postingKey` UNIQUE; every transition guarded in the `WHERE` |
-| Decoupled payment & ownership | Done | Accrual subscribes to `claims.product.claimed`; `Order.claimId` records the join |
+| Decoupled payment & ownership | Changed (Dec 2026) | Accrual subscribes to `payments.payment.succeeded` (at the sale); `Order.claimId` is provenance only |
 | Role-based access | Done | Scope resolved from the grant; fail-closed filters; 404 for out-of-scope |
 | Audit trail — actor, timestamp, before/after | Done | 12 event types; `{ tx }` on the critical paths |
 | Regional pricing — fixed per market | Done | `ProductPrice` per (product, variant, market); checkout refuses an unpriced market; no FX anywhere |
@@ -43,7 +43,7 @@ table records which entries, who approved, or what the provider did.
 | --- | --- | --- |
 | Day 1 2:15 PM — order placed, transaction `pending`, reservation `reserved` | Done | `CheckoutService.checkout` |
 | Day 1 2:16 PM — webhook, transaction `succeeded`, order `paid`, reservation `confirmed` | Done | `WebhookService.handleStripe` → `PaymentService.settle` |
-| Day 6 3:15 PM — claim triggers accrual, `order.claim_id` linked, entry `$11.25` | Done | `RoyaltyAccrualService.accrueForClaim`; orders' own subscriber sets `claimId` |
+| Day 6 3:15 PM — claim triggers accrual, `order.claim_id` linked, entry `$11.25` | Changed (Dec 2026) | Accrual is at the sale, `RoyaltyAccrualService.accrueForOrder`; orders' own subscriber still sets `claimId` |
 | Oct 31 — $506.25 ≥ $500 threshold, entries → `pending_payout` | Done | `RoyaltyPayoutService.schedule` |
 | Nov 5 — finance approves, provider pays, entries → `paid` | Done | `approve` then `execute` |
 | Nov 5 — *"Artist notified"* | **Open** | `finance.payout.paid` is published; no notification subscriber exists. `@hitbox/notifications` is schema-only. |

@@ -20,6 +20,7 @@ export type { Redis } from './cache/redis';
 
 // Utils
 export { asyncHandler } from './utils/async-handler';
+export { isClaimBlind } from './utils/claim-visibility';
 export {
     KEYED_CHIP_UID_HEX_LENGTH,
     chipKeyField,

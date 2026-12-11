@@ -1,4 +1,4 @@
-import { AppError } from '@hitbox/shared';
+import { AppError, isClaimBlind } from '@hitbox/shared';
 import { DASHBOARD_ERROR_CODES } from '../constants/dashboard.constant';
 
 /**
@@ -236,4 +236,19 @@ export function requireSection(
         );
     }
     return resolved;
+}
+
+/**
+ * Is the caller claim-blind for data read through `resource`?
+ *
+ * An artist (any `brand-artist-record:*:own` grant, no `:global` grant on the
+ * resource) must never learn whether their units are claimed — see
+ * docs/finance/artist-payouts-and-claim-visibility.md. Brand admins, employees
+ * and staff are unaffected. Answered from permission keys, never a role name.
+ */
+export function claimBlindFor(
+    view: DashboardAccess,
+    resource: (typeof DASHBOARD_RESOURCES)[number],
+): boolean {
+    return isClaimBlind(view.principal.permissions, resource);
 }

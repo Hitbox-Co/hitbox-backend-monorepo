@@ -93,12 +93,14 @@ describe('royaltyEntryScope', () => {
         expect(filter).toEqual({});
     });
 
-    it('confines an artist to their own payee id', async () => {
+    it('confines an artist to their own payee id, and to original sale entries only', async () => {
         const filter = await royaltyEntryScope(
             buildFinanceAccess(principal(['payment-royalty:read:own'])),
             resolveArtist,
         );
-        expect(filter).toEqual({ payeeArtistId: 'artist-123' });
+        // No ADJUSTMENT rows: a deduction for a late return is internal and
+        // never shown to the artist.
+        expect(filter).toEqual({ payeeArtistId: 'artist-123', entryType: 'ORIGINAL' });
     });
 
     /**
@@ -111,7 +113,7 @@ describe('royaltyEntryScope', () => {
             buildFinanceAccess(principal(['payment-royalty:read:own'])),
             async () => null,
         );
-        expect(filter).toEqual({ payeeArtistId: '00000000-0000-0000-0000-000000000000' });
+        expect(filter).toEqual({ payeeArtistId: '00000000-0000-0000-0000-000000000000', entryType: 'ORIGINAL' });
     });
 
     it('lets an organization reader see its own royalties and its artists’', async () => {

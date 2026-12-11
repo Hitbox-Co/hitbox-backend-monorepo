@@ -39,7 +39,11 @@
  * ── What it writes ──────────────────────────────────────────────────────────
  *
  *   RoyaltyRule          5 — versioned, multi-party and drop-scoped deals
- *   RoyaltyLedgerEntry   one per (claim, rule, payee), accrued at claim time
+ *   RoyaltyLedgerEntry   one per (claimed unit, rule, payee). Demo history: it
+ *                        dates each entry at the claim, as the ledger did before
+ *                        royalties moved to the sale (see
+ *                        docs/finance/artist-payouts-and-claim-visibility.md).
+ *                        The live code accrues every sold unit at the sale.
  *   RoyaltyPayout        batches across all five lifecycle states
  *   AdjustmentEntry      refund reversals, a clawback, and manual corrections
  *   FinanceLedgerEntry   all six postings per order, plus the payout cash leg
@@ -417,7 +421,7 @@ export async function seedFinanceDemo(): Promise<FinanceSeedSummary> {
         },
     });
 
-    // ── 3. Accrue, at the claim, through the real calculation ───────────────
+    // ── 3. Accrue (demo history, dated at the claim), through the real calculation
     const planned: PlannedEntry[] = [];
     for (const order of orders) {
         const claim = claimForOrder.get(order.id);
@@ -908,7 +912,7 @@ export async function seedFinanceDemo(): Promise<FinanceSeedSummary> {
                 amount: royalty,
                 currency: order.currency,
                 postingKey: `royalty-expense:${order.id}`,
-                description: 'Royalty accrued to the artist at claim.',
+                description: 'Royalty accrued to the artist.',
                 createdAt: claim?.claimedAt ?? at,
             });
         }

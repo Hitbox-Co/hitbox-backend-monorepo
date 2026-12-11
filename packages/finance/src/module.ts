@@ -12,6 +12,7 @@ import { FinanceController } from './controller/finance.controller';
 import type { FinanceAccessResolver } from './controller/finance.controller';
 import type { IFinanceAuditRecorder } from './domain/interfaces/audit-recorder.port';
 import { NOOP_FINANCE_AUDIT } from './domain/interfaces/audit-recorder.port';
+import type { IOpenReturns } from './domain/interfaces/open-returns.interface';
 import type { IOrderRevenueSource } from './domain/interfaces/order-revenue.interface';
 import { PayoutReportingAdapter } from './domain/payout-reporting.adapter';
 import { FinanceLedgerRepository } from './repository/finance-ledger.repository';
@@ -20,6 +21,7 @@ import { RoyaltyLedgerRepository } from './repository/royalty-ledger.repository'
 import { RoyaltyRuleRepository } from './repository/royalty-rule.repository';
 import { FinanceLedgerService } from './service/finance-ledger.service';
 import { RoyaltyAccrualService } from './service/royalty-accrual.service';
+import { QuarterlyPayoutService } from './service/quarterly-payout.service';
 import { RoyaltyPayoutService } from './service/royalty-payout.service';
 import { RoyaltyRuleService } from './service/royalty-rule.service';
 
@@ -39,12 +41,12 @@ export interface FinancePermissionGuard {
     ): RequestHandler;
 }
 
-/** The claim event this module accrues against. Matches @hitbox/claims. */
-export interface ClaimedEventPayload {
-    claimId: string;
-    skuId: string;
-    productId: string;
-    userId: string;
+/**
+ * The sale event this module accrues against. Matches the payload payments
+ * publishes as `payments.payment.succeeded` (only the field read here).
+ */
+export interface SaleSettledEventPayload {
+    orderId: string;
 }
 
 export interface FinanceModuleDeps {
@@ -54,14 +56,20 @@ export interface FinanceModuleDeps {
     resolveAccess: FinanceAccessResolver;
     /** Orders answers "what was this unit sold for" — see the port. */
     orderRevenue: IOrderRevenueSource;
+    /**
+     * Payments answers "which sold units have a return in flight", so their
+     * royalty waits until the return is settled. Optional: nothing is held
+     * without it.
+     */
+    openReturns?: IOpenReturns;
     /** Defaults to a no-op so unit tests need no audit wiring. */
     audit?: IFinanceAuditRecorder;
     /**
-     * The event name to accrue on. Defaults to the claims module's
-     * `claims.product.claimed`; injectable so a test can drive the subscriber
-     * without importing the claims package.
+     * The event name to accrue on. Defaults to payments'
+     * `payments.payment.succeeded`; injectable so a test can drive the
+     * subscriber without importing the payments package.
      */
-    claimEventName?: string;
+    saleEventName?: string;
 }
 
 export interface FinanceModule {
@@ -74,6 +82,8 @@ export interface FinanceModule {
     >;
     /** Exposed for jobs and scripts that run the sweep without HTTP. */
     payouts: RoyaltyPayoutService;
+    /** The quarterly run (catch-up accrual, then schedule), for the scheduled job. */
+    quarterly: QuarterlyPayoutService;
     accrual: RoyaltyAccrualService;
     /**
      * Tax's `IPayoutLookup`: was this payout actually PAID, and who approved
@@ -88,8 +98,8 @@ export interface FinanceModule {
  * Wires the finance module.
  *
  * The one subscription is the important line in this file: royalties accrue on
- * `claims.product.claimed`, because HitBox has not earned anything until the
- * physical item is in the buyer's hands. Everything else here is plumbing.
+ * `payments.payment.succeeded`, at the sale, whether or not the item is ever
+ * claimed. Everything else here is plumbing.
  */
 export function createFinanceModule(deps: FinanceModuleDeps): FinanceModule {
     const logger = createModuleLogger(FINANCE_MODULE);
@@ -120,6 +130,13 @@ export function createFinanceModule(deps: FinanceModuleDeps): FinanceModule {
         eventBus: deps.eventBus,
         audit,
         logger,
+        ...(deps.openReturns ? { openReturns: deps.openReturns } : {}),
+    });
+    const quarterly = new QuarterlyPayoutService({
+        accrual,
+        payouts,
+        orderRevenue: deps.orderRevenue,
+        logger,
     });
     const ledger = new FinanceLedgerService({
         financeLedger: financeLedgerRepo,
@@ -129,19 +146,18 @@ export function createFinanceModule(deps: FinanceModuleDeps): FinanceModule {
         logger,
     });
 
-    // Accrue at the claim. The handler swallows its own errors on purpose: the
-    // event bus isolates a throwing subscriber already, but a royalty that
-    // could not be posted is an operational problem to alert on, not a lost
-    // claim — so it is logged with everything needed to replay it by hand.
-    deps.eventBus.subscribe<ClaimedEventPayload>(
-        deps.claimEventName ?? 'claims.product.claimed',
+    // Accrue at the sale. The handler swallows its own errors on purpose: a
+    // royalty that could not be posted must not fail a payment webhook. It is
+    // logged, and the quarterly run's catch-up accrues it before any payout.
+    deps.eventBus.subscribe<SaleSettledEventPayload>(
+        deps.saleEventName ?? 'payments.payment.succeeded',
         async (payload) => {
             try {
-                await accrual.accrueForClaim(payload);
+                await accrual.accrueForOrder({ orderId: payload.orderId });
             } catch (error) {
                 logger.error(
-                    { err: error, claimId: payload.claimId, skuId: payload.skuId },
-                    'royalty accrual failed for claim — replay required',
+                    { err: error, orderId: payload.orderId },
+                    'royalty accrual failed for sale — the quarterly catch-up will retry it',
                 );
             }
         },
@@ -159,6 +175,7 @@ export function createFinanceModule(deps: FinanceModuleDeps): FinanceModule {
         royaltyReversal: accrual,
         postings: ledger,
         payouts,
+        quarterly,
         accrual,
         payoutReporting: new PayoutReportingAdapter(deps.prisma),
 

@@ -8,6 +8,7 @@ import {
     FINANCE_AUDIT_EVENTS,
     FINANCE_ERROR_CODES,
     FINANCE_EVENTS,
+    ROYALTY_RETURN_WINDOW_DAYS,
 } from '../constants/finance.constant';
 import type { IFinanceAuditRecorder } from '../domain/interfaces/audit-recorder.port';
 import type { IOrderRevenueSource } from '../domain/interfaces/order-revenue.interface';
@@ -57,209 +58,218 @@ export interface ReversalInput {
     disputeCaseId?: string | null;
     correlationId?: string;
     /**
-     * Reverse only the royalty accrued against these units. Omit to reverse the
-     * whole order, which is what a full refund or a lost dispute does.
+     * Reverse only the royalty accrued against these units. Omit both to reverse
+     * the whole order, which is what a full refund or a lost dispute does.
+     * `orderLineUnitIds` is preferred: packing can swap the serialized unit on a
+     * line after the royalty accrued at the sale. `skuIds` matches entries that
+     * carry no unit id (accrued before unit ids were recorded).
      */
     skuIds?: string[];
+    orderLineUnitIds?: string[];
 }
 
 export interface ReversalResult {
     reversedEntryIds: string[];
-    /** Negative entries posted against already-paid royalties. */
+    /**
+     * Negative entries posted for royalty already paid out (or already in a
+     * payout batch): deducted from the payee's next quarterly payout. Internal
+     * accounting only — never shown to the artist.
+     */
     clawbackEntryIds: string[];
     adjustmentIds: string[];
 }
 
+const DAY_MS = 86_400_000;
+
 /**
  * Accrual and reversal — the two moments the royalty ledger is written.
  *
- * **Accrual happens at the claim, not at the payment.** This is the single
- * most important decision in the design document and it is worth being
- * explicit about why: the buyer pays on day 1, but HitBox has not delivered
- * anything until the physical item is in their hands and the NFC tag is
- * tapped. An order that is paid and never claimed (lost in transit, returned
- * before delivery, a card that is charged back a week later) has earned the
- * artist nothing, and accruing at payment would mean the platform spends the
- * next month un-accruing things. So the trigger is
- * `claims.product.claimed`, and `Order.claimId` is what says an order has
- * reached that point.
+ * **Accrual happens at the sale.** The artist earns their share when the
+ * buyer's payment settles, whether or not the item is ever claimed (product
+ * decision; see docs/finance/artist-payouts-and-claim-visibility.md). The
+ * trigger is `payments.payment.succeeded`, and the quarterly payout run
+ * re-accrues any settled sale whose event was missed. Each entry carries
+ * `eligibleAt` = sale + ROYALTY_RETURN_WINDOW_DAYS: it is not paid out until
+ * the return window has closed, so returns are settled first.
  *
- * **Nothing here is ever edited.** A reversal marks the original REVERSED and
- * writes an AdjustmentEntry that points back at it; if the money has already
- * been paid out, it instead posts a *negative* entry that nets off the payee's
- * next batch. Both paths leave the original row exactly as it was posted.
+ * **Nothing here is ever edited.** A return before payout marks the original
+ * REVERSED and writes an AdjustmentEntry that points back at it; a return after
+ * the money was paid (or put in a batch) instead posts a *negative* entry that
+ * is deducted from the payee's next quarterly payout. Both paths leave the
+ * original row exactly as it was posted.
  */
 export class RoyaltyAccrualService {
     constructor(private readonly deps: RoyaltyAccrualServiceDeps) { }
 
     /**
-     * Subscriber for `claims.product.claimed`.
+     * Subscriber for `payments.payment.succeeded`, and the quarterly run's
+     * catch-up for every settled order.
      *
-     * Every "nothing to do" branch returns rather than throws. An accrual that
-     * cannot happen must not fail the claim: the buyer has tapped their tag and
-     * owns their collectible whatever the royalty configuration says, and an
-     * exception here would surface as a failed claim on someone's phone.
+     * One entry per sold unit per payee. Safe to run any number of times: a
+     * unit that already has an original entry — including one accrued at the
+     * claim, before accrual moved to the sale, and one already reversed by a
+     * return — is skipped, and the unique `accrualKey` catches a concurrent
+     * duplicate. Every "nothing to do" branch returns rather than throws.
      */
-    async accrueForClaim(input: {
-        claimId: string;
-        skuId: string;
-        productId: string;
-        userId: string;
-        claimedAt?: Date;
-    }): Promise<AccrualResult> {
+    async accrueForOrder(input: { orderId: string; now?: Date }): Promise<AccrualResult> {
         const correlationId = randomUUID();
-        const claimedAt = input.claimedAt ?? new Date();
-
-        const order = await this.deps.orderRevenue.findAccruableOrderForSku(input.skuId);
-        if (!order) {
-            this.deps.logger.info(
-                { skuId: input.skuId, claimId: input.claimId },
-                'claim has no settled order behind it — nothing to accrue',
-            );
+        const units = await this.deps.orderRevenue.findAccruableUnitsForOrder(input.orderId);
+        if (units.length === 0) {
             return { accrued: false, reason: 'NO_ORDER', entries: [] };
         }
 
-        const candidates = await this.deps.rules.findCandidates({
-            productId: order.productId,
-            collectionId: order.collectionId,
-            artistId: order.artistId,
-            organizationId: order.organizationId,
-        });
-        const rule = resolveRule(candidates, claimedAt);
-        if (!rule) {
-            // Loud, because it is a configuration hole rather than a normal
-            // outcome: somebody sold a product nobody is being paid for.
-            this.deps.logger.warn(
-                {
-                    productId: order.productId,
-                    orderId: order.orderId,
-                    claimId: input.claimId,
-                },
-                'no royalty rule in force for this product — no royalty accrued',
-            );
-            return { accrued: false, reason: 'NO_RULE', entries: [] };
-        }
-
-        const splits = splitsOf(rule, order.artistId);
-        const grossRevenue = new Prisma.Decimal(order.grossRevenue);
-        const costOfGoods = order.costOfGoods ? new Prisma.Decimal(order.costOfGoods) : null;
-
+        const existing = (await this.deps.ledger.findByOrder(input.orderId)).filter(
+            (entry) => entry.entryType === 'ORIGINAL',
+        );
         const created: AccrualResult['entries'] = [];
-        for (const split of splits) {
-            const payeeId = split.artistId ?? split.organizationId;
-            if (!payeeId) continue;
+        let sawRule = false;
 
-            const calculation = calculateRoyalty({
-                grossRevenue,
-                costOfGoods,
-                basis: rule.basis,
-                percentage: split.percentage,
-            });
-
-            // A zero accrual is not worth a row: it adds nothing to any
-            // balance and makes every statement longer. The claim is still
-            // recorded; there is simply no money in it.
-            if (calculation.amount.isZero()) continue;
-
-            const entryId = randomUUID();
-            const entry = await this.deps.ledger.createEntry({
-                id: entryId,
-                orderId: order.orderId,
-                ruleId: rule.id,
-                skuId: input.skuId,
-                claimId: input.claimId,
-                accrualKey: accrualKeyFor(input.claimId, rule.id, payeeId),
-                payeeType: split.payeeType,
-                payeeArtistId: split.artistId,
-                payeeOrganizationId: split.organizationId,
-                basis: rule.basis,
-                percentage: split.percentage,
-                grossRevenue: calculation.grossRevenue,
-                costOfGoods: calculation.costOfGoods,
-                netProfit: calculation.netProfit,
-                amount: calculation.amount,
-                currency: order.currency as never,
-                entryType: 'ORIGINAL',
-                status: 'ACCRUED',
-                accruedAt: claimedAt,
-                createdAt: new Date(),
-            });
-
-            if (!entry) {
-                // The unique accrualKey rejected it: this claim already
-                // accrued under this rule for this payee. A redelivered event,
-                // not a problem.
-                this.deps.logger.info(
-                    { claimId: input.claimId, ruleId: rule.id, payeeId },
-                    'royalty already accrued for this claim — skipped',
-                );
+        for (const unit of units) {
+            const already = existing.some((entry) =>
+                unit.orderLineUnitId !== null && entry.orderLineUnitId !== null
+                    ? entry.orderLineUnitId === unit.orderLineUnitId
+                    : entry.skuId !== null && entry.skuId === unit.skuId,
+            );
+            if (already) {
+                sawRule = true;
                 continue;
             }
 
-            // The platform's own books: a royalty owed is an expense against
-            // the margin on that order. Keyed so a retry cannot post it twice.
-            await this.deps.financeLedger.post({
-                id: randomUUID(),
-                orderId: order.orderId,
-                entryType: 'ORIGINAL',
-                direction: 'DEBIT',
-                category: 'ROYALTY_EXPENSE',
-                amount: calculation.amount,
-                currency: order.currency as never,
-                postingKey: `royalty-expense:${entry.id}`,
-                description: `Royalty accrued to ${split.payeeType.toLowerCase()} ${payeeId}`,
-                createdAt: new Date(),
+            const saleAt = new Date(unit.saleAt);
+            const candidates = await this.deps.rules.findCandidates({
+                productId: unit.productId,
+                collectionId: unit.collectionId,
+                artistId: unit.artistId,
+                organizationId: unit.organizationId,
             });
+            const rule = resolveRule(candidates, saleAt);
+            if (!rule) {
+                // Loud, because it is a configuration hole rather than a normal
+                // outcome: somebody sold a product nobody is being paid for.
+                this.deps.logger.warn(
+                    { productId: unit.productId, orderId: unit.orderId },
+                    'no royalty rule in force for this product — no royalty accrued',
+                );
+                continue;
+            }
+            sawRule = true;
 
-            created.push({
-                id: entry.id,
-                // toFixed(2), never toString(): a money string in this system
-                // always carries both decimal places, and "7.5" reaching a
-                // subscriber or a statement beside "11.25" is the kind of
-                // inconsistency that becomes a formatting bug downstream.
-                amount: calculation.amount.toFixed(2),
-                currency: order.currency,
-                payeeId,
-            });
+            const unitKey = unit.orderLineUnitId ?? `order:${unit.orderId}:sku:${unit.skuId ?? 'none'}`;
+            const splits = splitsOf(rule, unit.artistId);
+            const grossRevenue = new Prisma.Decimal(unit.grossRevenue);
+            const costOfGoods = unit.costOfGoods ? new Prisma.Decimal(unit.costOfGoods) : null;
+            const eligibleAt = new Date(saleAt.getTime() + ROYALTY_RETURN_WINDOW_DAYS * DAY_MS);
 
-            await this.deps.audit.record({
-                eventType: FINANCE_AUDIT_EVENTS.ROYALTY_ACCRUE,
-                actor: { type: 'SYSTEM', id: null },
-                result: 'SUCCESS',
-                organizationId: order.organizationId,
-                resource: { type: 'RoyaltyLedgerEntry', id: entry.id },
-                afterState: {
-                    orderId: order.orderId,
-                    claimId: input.claimId,
-                    ruleId: rule.id,
-                    payeeId,
+            for (const split of splits) {
+                const payeeId = split.artistId ?? split.organizationId;
+                if (!payeeId) continue;
+
+                const calculation = calculateRoyalty({
+                    grossRevenue,
+                    costOfGoods,
                     basis: rule.basis,
-                    percentage: split.percentage.toString(),
-                    grossRevenue: calculation.grossRevenue.toString(),
-                    costOfGoods: calculation.costOfGoods.toString(),
-                    netProfit: calculation.netProfit.toString(),
-                    amount: calculation.amount.toString(),
-                    currency: order.currency,
-                },
-                correlationId,
-            });
+                    percentage: split.percentage,
+                });
+
+                // A zero accrual is not worth a row: it adds nothing to any
+                // balance and makes every statement longer.
+                if (calculation.amount.isZero()) continue;
+
+                const entryId = randomUUID();
+                const entry = await this.deps.ledger.createEntry({
+                    id: entryId,
+                    orderId: unit.orderId,
+                    ruleId: rule.id,
+                    skuId: unit.skuId,
+                    claimId: null,
+                    orderLineUnitId: unit.orderLineUnitId,
+                    accrualKey: accrualKeyFor(unitKey, rule.id, payeeId),
+                    payeeType: split.payeeType,
+                    payeeArtistId: split.artistId,
+                    payeeOrganizationId: split.organizationId,
+                    basis: rule.basis,
+                    percentage: split.percentage,
+                    grossRevenue: calculation.grossRevenue,
+                    costOfGoods: calculation.costOfGoods,
+                    netProfit: calculation.netProfit,
+                    amount: calculation.amount,
+                    currency: unit.currency as never,
+                    entryType: 'ORIGINAL',
+                    status: 'ACCRUED',
+                    accruedAt: saleAt,
+                    saleAt,
+                    eligibleAt,
+                    createdAt: input.now ?? new Date(),
+                });
+
+                if (!entry) {
+                    // The unique accrualKey rejected it: a concurrent run got
+                    // there first. Not a problem.
+                    continue;
+                }
+
+                // The platform's own books: a royalty owed is an expense against
+                // the margin on that order. Keyed so a retry cannot post it twice.
+                await this.deps.financeLedger.post({
+                    id: randomUUID(),
+                    orderId: unit.orderId,
+                    entryType: 'ORIGINAL',
+                    direction: 'DEBIT',
+                    category: 'ROYALTY_EXPENSE',
+                    amount: calculation.amount,
+                    currency: unit.currency as never,
+                    postingKey: `royalty-expense:${entry.id}`,
+                    description: `Royalty accrued to ${split.payeeType.toLowerCase()} ${payeeId}`,
+                    createdAt: new Date(),
+                });
+
+                created.push({
+                    id: entry.id,
+                    // toFixed(2), never toString(): a money string in this system
+                    // always carries both decimal places.
+                    amount: calculation.amount.toFixed(2),
+                    currency: unit.currency,
+                    payeeId,
+                });
+
+                await this.deps.audit.record({
+                    eventType: FINANCE_AUDIT_EVENTS.ROYALTY_ACCRUE,
+                    actor: { type: 'SYSTEM', id: null },
+                    result: 'SUCCESS',
+                    organizationId: unit.organizationId,
+                    resource: { type: 'RoyaltyLedgerEntry', id: entry.id },
+                    afterState: {
+                        orderId: unit.orderId,
+                        orderLineUnitId: unit.orderLineUnitId,
+                        ruleId: rule.id,
+                        payeeId,
+                        basis: rule.basis,
+                        percentage: split.percentage.toString(),
+                        grossRevenue: calculation.grossRevenue.toString(),
+                        costOfGoods: calculation.costOfGoods.toString(),
+                        netProfit: calculation.netProfit.toString(),
+                        amount: calculation.amount.toString(),
+                        currency: unit.currency,
+                        saleAt: saleAt.toISOString(),
+                        eligibleAt: eligibleAt.toISOString(),
+                    },
+                    correlationId,
+                });
+            }
         }
 
         if (created.length === 0) {
-            return { accrued: false, reason: 'ALREADY_ACCRUED', entries: [] };
+            return { accrued: false, reason: sawRule ? 'ALREADY_ACCRUED' : 'NO_RULE', entries: [] };
         }
 
         await this.deps.eventBus.publish(FINANCE_EVENTS.ROYALTY_ACCRUED, {
-            claimId: input.claimId,
-            orderId: order.orderId,
-            skuId: input.skuId,
+            orderId: input.orderId,
             entries: created,
         });
         this.deps.logger.info(
-            { claimId: input.claimId, orderId: order.orderId, count: created.length },
-            'royalty accrued at claim',
+            { orderId: input.orderId, count: created.length },
+            'royalty accrued at sale',
         );
-
         return { accrued: true, entries: created };
     }
 
@@ -270,28 +280,37 @@ export class RoyaltyAccrualService {
      * lost — through a port, so payments never touches this table. Two paths,
      * chosen per entry by what has already happened to the money:
      *
-     *   **Not yet paid** (ACCRUED / PENDING_PAYOUT) — the entry is marked
-     *   REVERSED and drops out of the payee's outstanding balance. The original
-     *   row keeps its original amount; an AdjustmentEntry records what
-     *   cancelled it and why.
+     *   **Not yet in a payout** (ACCRUED) — the entry is marked REVERSED and
+     *   drops out of the payee's balance. This is the normal case: a sale is
+     *   not payable until its 30-day return window has closed, so a return
+     *   inside the window is settled before any payout is worked out.
      *
-     *   **Already paid** — the money is in the artist's bank account and
-     *   cannot be un-sent. A *negative* ADJUSTMENT entry is posted instead, so
-     *   it nets off their next batch, and the adjustment row points at both.
+     *   **Already paid, or already in a scheduled batch** (PAID /
+     *   PENDING_PAYOUT) — a late return. Nothing is taken back from the artist
+     *   directly. A *negative* ADJUSTMENT entry is posted instead, payable at
+     *   once, so it is deducted from their next quarterly payout; the batch it
+     *   may already sit in is left intact. Internal accounting only: the artist's
+     *   views never show it.
      *
-     * The difference matters: the first is a correction, the second is a debt.
-     * Collapsing them would either overstate what an artist has been paid or
-     * silently take money back out of a settled statement.
+     * The difference matters: the first is a correction, the second is a
+     * deduction carried to the next payout. Collapsing them would either
+     * overstate what an artist has been paid or rewrite a settled statement.
      */
     async reverseForOrder(input: ReversalInput): Promise<ReversalResult> {
         const correlationId = input.correlationId ?? randomUUID();
         const entries = await this.deps.ledger.findByOrder(input.orderId);
-        const only = input.skuIds ? new Set(input.skuIds) : null;
+        const units = input.orderLineUnitIds ? new Set(input.orderLineUnitIds) : null;
+        const skus = input.skuIds ? new Set(input.skuIds) : null;
+        const selected = (entry: RoyaltyEntryRow): boolean => {
+            if (!units && !skus) return true;
+            if (units && entry.orderLineUnitId !== null) return units.has(entry.orderLineUnitId);
+            return skus !== null && entry.skuId !== null && skus.has(entry.skuId);
+        };
         const originals = entries.filter(
             (entry) =>
                 entry.entryType === 'ORIGINAL' &&
                 entry.status !== 'REVERSED' &&
-                (only === null || (entry.skuId !== null && only.has(entry.skuId))),
+                selected(entry),
         );
 
         const result: ReversalResult = {
@@ -340,10 +359,12 @@ export class RoyaltyAccrualService {
         result: ReversalResult,
     ): Promise<void> {
         const now = new Date();
+        // Paid, or already committed to a batch: deduct from the next payout.
+        const late = entry.status === 'PAID' || entry.status === 'PENDING_PAYOUT';
         await this.deps.prisma.$transaction(async (tx) => {
                 let resultingEntryId: string | null = null;
 
-                if (entry.status === 'PAID') {
+                if (late) {
                     const clawbackId = randomUUID();
                     const posted = await this.deps.ledger.createEntry(
                         {
@@ -352,6 +373,7 @@ export class RoyaltyAccrualService {
                             ruleId: entry.ruleId,
                             skuId: entry.skuId,
                             claimId: entry.claimId,
+                            orderLineUnitId: entry.orderLineUnitId,
                             accrualKey: reversalKeyFor(entry.id),
                             payeeType: entry.payeeType,
                             payeeArtistId: entry.payeeArtistId,
@@ -367,6 +389,9 @@ export class RoyaltyAccrualService {
                             status: 'ACCRUED',
                             adjustsEntryId: entry.id,
                             accruedAt: now,
+                            saleAt: entry.saleAt,
+                            // Payable at once: it lands in the next quarterly payout.
+                            eligibleAt: now,
                             createdAt: now,
                         },
                         tx,
@@ -398,7 +423,7 @@ export class RoyaltyAccrualService {
                         resultingEntryId,
                         metadata: {
                             originalStatus: entry.status,
-                            path: entry.status === 'PAID' ? 'CLAWBACK' : 'REVERSAL',
+                            path: late ? 'NEXT_PAYOUT_DEDUCTION' : 'REVERSAL',
                         } as Prisma.InputJsonValue,
                         createdAt: now,
                     },
@@ -439,7 +464,9 @@ export class RoyaltyAccrualService {
                             amount: entry.amount.toString(),
                         },
                         afterState: {
-                            status: entry.status === 'PAID' ? 'PAID (clawed back)' : 'REVERSED',
+                            status: late
+                                ? `${entry.status} (deducted from next payout)`
+                                : 'REVERSED',
                             adjustmentId: adjustment.id,
                             clawbackEntryId: resultingEntryId,
                             reasonCode: input.reasonCode,

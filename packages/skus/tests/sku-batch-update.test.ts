@@ -63,6 +63,7 @@ const ACCESS: SkuAccess = {
     canSeeMoney: false,
     canManageTags: true,
     canManageUnits: true,
+    claimVisible: true,
     organizationIds: null,
 };
 

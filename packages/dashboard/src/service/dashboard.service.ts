@@ -4,6 +4,7 @@ import {
     Visibility,
     allows,
     buildAccess,
+    claimBlindFor,
     requireSection,
 } from '../domain/dashboard-access';
 import type { DashboardAccess, DashboardPrincipal } from '../domain/dashboard-access';
@@ -128,8 +129,16 @@ export class DashboardService {
         // single gate that keeps `order:read` from implying revenue access.
         let finance: Record<string, MoneyByCurrency> | null = null;
         if (view.canSeeMoney) {
-            finance = await this.buildFinance(period, orgIds);
+            // An artist's money view: sale royalties only, never a deduction or a
+            // negative figure, plus how many returns there were.
+            const artist = claimBlindFor(view, 'payment-royalty');
+            finance = await this.buildFinance(period, orgIds, artist);
             response.finance = finance;
+            if (artist) {
+                response.returns = {
+                    count: await this.deps.repository.artistReturnsCount(view.principal.userId, period),
+                };
+            }
 
             const payments = await this.deps.repository.paymentCounts(period, orgIds);
             response.payments = {
@@ -178,6 +187,7 @@ export class DashboardService {
         // ── Products ────────────────────────────────────────────────────────
         if (allows(view, 'drop')) {
             const products = await this.deps.repository.productCounts(period, orgIds);
+            const inventory = await this.deps.repository.inventory(orgIds, INVENTORY_PREVIEW_LIMIT);
             response.products = {
                 total: products.total,
                 new: products.newProducts,
@@ -190,14 +200,29 @@ export class DashboardService {
                 active: products.byStatus.ACTIVE ?? 0,
                 ended: products.byStatus.ENDED ?? 0,
                 archived: products.byStatus.ARCHIVED ?? 0,
-                inventory: await this.deps.repository.inventory(orgIds, INVENTORY_PREVIEW_LIMIT),
+                // An artist is claim-blind: `claimed` and `committed` are
+                // folded into one `sold` figure (committed + claimed), so the
+                // split between them, which is the claim count, never leaves.
+                inventory: claimBlindFor(view, 'drop')
+                    ? inventory.map((row) => ({
+                        productId: row.productId,
+                        name: row.name,
+                        totalSupply: row.totalSupply,
+                        reserved: row.reserved,
+                        sold: row.committed + row.claimed,
+                        available: row.available,
+                    }))
+                    : inventory,
             };
             summary.totalProducts = products.total;
         }
 
         // ── Content ─────────────────────────────────────────────────────────
         if (allows(view, 'content-unlock')) {
-            response.content = await this.deps.repository.contentSummary(period);
+            const content: Record<string, unknown> = await this.deps.repository.contentSummary(period);
+            // Unlocks are granted by claims, so the count is claim-derived.
+            if (claimBlindFor(view, 'content-unlock')) delete content.unlocksThisPeriod;
+            response.content = content;
         }
 
         // ── Artists ─────────────────────────────────────────────────────────
@@ -224,7 +249,12 @@ export class DashboardService {
         }
 
         // ── Provenance ──────────────────────────────────────────────────────
-        if (allows(view, 'nfc-tag-claim') || allows(view, 'collectible-instance')) {
+        // Claim counts, tag lifecycle and the rest are claim data, so an
+        // artist (claim-blind) gets no provenance section at all.
+        if (
+            (allows(view, 'nfc-tag-claim') || allows(view, 'collectible-instance')) &&
+            !(claimBlindFor(view, 'nfc-tag-claim') && claimBlindFor(view, 'collectible-instance'))
+        ) {
             response.provenance = await this.deps.repository.provenanceSummary(orgIds);
         }
 
@@ -261,13 +291,14 @@ export class DashboardService {
     private async buildFinance(
         period: ResolvedPeriod,
         orgIds: OrgFilter,
+        salesOnly = false,
     ): Promise<Record<string, MoneyByCurrency>> {
         const [gross, collected, refunded, ledger, royalties] = await Promise.all([
             this.deps.repository.grossRevenue(period, orgIds),
             this.deps.repository.collectedRevenue(period, orgIds),
             this.deps.repository.refundedAmount(period, orgIds),
             this.deps.repository.financeLedgerTotals(period, orgIds),
-            this.deps.repository.royaltyTotals(period, orgIds),
+            this.deps.repository.royaltyTotals(period, orgIds, { salesOnly }),
         ]);
 
         const grossRevenue = sumByCurrency(

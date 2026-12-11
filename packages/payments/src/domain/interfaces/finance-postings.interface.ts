@@ -94,6 +94,11 @@ export interface IRoyaltyReversal {
         correlationId?: string;
         /** Only the royalty accrued against these units. Omit for the whole order. */
         skuIds?: string[];
+        /**
+         * The same units by OrderLineUnit id. Preferred over `skuIds`: packing can
+         * swap the serialized unit on a line after the royalty accrued at the sale.
+         */
+        orderLineUnitIds?: string[];
     }): Promise<{
         reversedEntryIds: string[];
         clawbackEntryIds: string[];

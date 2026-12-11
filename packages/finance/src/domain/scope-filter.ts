@@ -40,8 +40,11 @@ export async function royaltyEntryScope(
             ],
         };
     }
+    // An artist sees their original sale entries only: never a negative
+    // deduction for a late return, which is internal accounting (product
+    // decision, docs/finance/artist-payouts-and-claim-visibility.md).
     const artistId = await resolveArtistId(access.userId);
-    return { payeeArtistId: artistId ?? NO_MATCH };
+    return { payeeArtistId: artistId ?? NO_MATCH, entryType: 'ORIGINAL' };
 }
 
 export async function payoutScope(

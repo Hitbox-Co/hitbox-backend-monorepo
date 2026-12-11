@@ -122,8 +122,10 @@ Every response is `{ data: … }`. Each tier comes back as this view:
 | `serialNumbers` | `EXCLUSIVE`: the units that open it, ascending. `REGULAR`: always `[]`. |
 | `items` | The files, in order, each with a signed `url` so you can preview them (see 5) |
 | `itemCounts` | `{ VIDEO, AUDIO, GIF, IMAGE }` |
-| `holders` | Buyers who own a unit that opens it right now |
 | `openedBy` | Buyers who have opened it at least once |
+
+There is no `holders` count: it is derived from claims, and the artist never
+sees claim status ([design](../finance/artist-payouts-and-claim-visibility.md)).
 | `moderation` | `{ locked, reason, lockedAt }`. While `locked`, you can't switch it on or restore it (`409 CONTENT_REWARD_MODERATION_LOCKED`). |
 | `createdAt`, `updatedAt` | ISO timestamps |
 
@@ -133,9 +135,9 @@ Every response is `{ data: … }`. Each tier comes back as this view:
 {
   "data": {
     "drop": { "id": "…", "publicCode": "drp…", "name": "Kaze Tee", "totalSupply": 100 },
-    "regular": { "id": "…", "tier": "REGULAR", "status": "ON", "serialNumbers": [], "holders": 84, "…": "…" },
+    "regular": { "id": "…", "tier": "REGULAR", "status": "ON", "serialNumbers": [], "…": "…" },
     "exclusive": [
-      { "id": "…", "tier": "EXCLUSIVE", "name": "Signed poster", "serialNumbers": [1], "holders": 1, "…": "…" }
+      { "id": "…", "tier": "EXCLUSIVE", "name": "Signed poster", "serialNumbers": [1], "…": "…" }
     ],
     "limits": { "maxExclusiveTiers": 10, "maxSerialsPerTier": 1000, "maxItemsPerTier": 20 }
   }
@@ -179,9 +181,10 @@ can't be empty: remove the tier instead. Access moves at once (see 1).
 - **Claimed units are locked.** Only the serials that *change* are checked
   (added or removed); serials that stay listed are left alone. If any changed
   serial belongs to a unit that is claimed or owned, the edit is refused with
-  `409 DROP_CONTENT_UNIT_CLAIMED`. The message names the units (`#7`), and
-  `details.units[]` = `{ skuId, serialNumber, claimedStatus, owned }`. Nothing
-  is saved. Serials with no minted unit yet can always change. The same rule
+  `409 DROP_CONTENT_UNIT_CLAIMED`. The artist is not told why: the message is
+  "Unit #7 cannot be assigned to this tier." ("Units #4, #7 …" for several)
+  and `details.units[]` = `{ serialNumber }` only, with no claim status or
+  ownership. Nothing is saved. Serials with no minted unit yet can always change. The same rule
   applies to `POST …/content` (§3.2) when creating an exclusive tier. The units
   are locked during the check, so a buyer claiming at the same moment can't
   slip through.
@@ -473,7 +476,7 @@ Without one, the tiers and the access rule still work, uploads answer
 
 - [ ] `GET …/content`. Show the regular tier (or a "Create" button) and the list of exclusive tiers with their `serialNumbers` ("#001, #007").
 - [ ] Create an exclusive tier: name, description, and a serial picker within `1…drop.totalSupply`. A range input that expands to a list is fine, up to `limits.maxSerialsPerTier`.
-- [ ] Show `holders` ("1 owner can open this") and `openedBy`.
+- [ ] Show `openedBy`. There is no holder count (claim status is never shown to artists).
 - [ ] Upload: request the upload URL, `PUT` the file with `requiredHeaders`, then add the item. Then show the tier returned.
 - [ ] On/off toggle (`PATCH isActive`), remove and restore. Show a `moderation.locked` banner with `reason`.
 - [ ] Map `409 DROP_CONTENT_REGULAR_EXISTS` to "Edit the existing regular content", using `details.bundleId`.

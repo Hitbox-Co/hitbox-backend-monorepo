@@ -5,7 +5,7 @@ export const FINANCE_ERROR_CODES = {
     FORBIDDEN: 'FINANCE_FORBIDDEN',
     /** No royalty rule covers the product/artist at the time of the accrual. */
     NO_RULE: 'FINANCE_NO_RULE',
-    /** The order behind a claim is missing, unpaid, or already reversed. */
+    /** The order behind a sale is missing, unpaid, or already reversed. */
     NOT_ACCRUABLE: 'FINANCE_NOT_ACCRUABLE',
     /** A rule's percentage/split is not usable for a calculation. */
     INVALID_RULE: 'FINANCE_INVALID_RULE',
@@ -17,6 +17,8 @@ export const FINANCE_ERROR_CODES = {
     NOTHING_TO_PAY: 'FINANCE_NOTHING_TO_PAY',
     /** The entry has already been reversed — reversing twice would double-credit. */
     ALREADY_REVERSED: 'FINANCE_ALREADY_REVERSED',
+    /** A payout quarter label that is not `YYYY-Qn`, or a quarter that has not ended. */
+    INVALID_PERIOD: 'FINANCE_INVALID_PERIOD',
 } as const;
 
 // ── Capabilities ────────────────────────────────────────────────────────────
@@ -44,8 +46,23 @@ export const FINANCE_MAX_LIMIT = 100;
  */
 export const ROYALTY_DEFAULT_PAYOUT_THRESHOLD = '500.00' as const;
 
-/** Default sweep cadence when a rule does not state one. */
-export const ROYALTY_DEFAULT_PAYOUT_FREQUENCY = 'MONTHLY' as const;
+/**
+ * Payout cadence. Payouts are quarterly for every payee (product decision,
+ * docs/finance/artist-payouts-and-claim-visibility.md). `RoyaltyRule.payoutFrequency`
+ * is kept on the table for history but is not read.
+ */
+export const ROYALTY_DEFAULT_PAYOUT_FREQUENCY = 'QUARTERLY' as const;
+
+/**
+ * Days after the sale (payment settled) during which a return can still cancel
+ * the artist's royalty. A sale becomes payable once this has passed, so returns
+ * are settled before the quarterly payout is worked out. A return after that is
+ * deducted from the next quarter's payout instead.
+ */
+export const ROYALTY_RETURN_WINDOW_DAYS = 30;
+
+/** Orders the quarterly run's catch-up accrual reads per page. */
+export const ROYALTY_CATCH_UP_PAGE_SIZE = 200;
 
 /**
  * Quarantine applied to a returned unit whose tag came back damaged, missing
@@ -54,11 +71,11 @@ export const ROYALTY_DEFAULT_PAYOUT_FREQUENCY = 'MONTHLY' as const;
 export const RESALE_BLOCK_DAYS = 90;
 
 export const FINANCE_EVENTS = {
-    /** A royalty was accrued against a claim. */
+    /** A royalty was accrued against a sale. */
     ROYALTY_ACCRUED: 'finance.royalty.accrued',
     /** An accrued royalty was reversed by an adjustment. */
     ROYALTY_REVERSED: 'finance.royalty.reversed',
-    /** A batch of entries crossed the threshold and was scheduled. */
+    /** A quarterly batch was scheduled for a payee. */
     PAYOUT_SCHEDULED: 'finance.payout.scheduled',
     /** A scheduled batch was paid by the provider. */
     PAYOUT_PAID: 'finance.payout.paid',

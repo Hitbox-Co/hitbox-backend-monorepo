@@ -40,8 +40,8 @@ model Order {
   termsAcceptedAt DateTime?
   /// The SkuClaim that took ownership of this order's unit, and when.
   /// Payment and ownership are decoupled: an order is PAID on day 1 and may be
-  /// claimed on day 6, or never. Royalty accrues at the claim, so this is the
-  /// column that says whether this order has earned anyone anything yet.
+  /// claimed on day 6, or never. Provenance only: the artist's royalty accrues
+  /// at the sale, not at the claim, so this column says nothing about payouts.
   /// Deliberately NOT a foreign key — claims owns that record and a revocation
   /// must never be blocked by an order row pointing at it.
   claimId         String?   @db.Uuid

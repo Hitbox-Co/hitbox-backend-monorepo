@@ -11,7 +11,11 @@ import {
 } from '../constants/skus.constant';
 import { Visibility, maskEmail, maskId, maskTag } from '../domain/sku-access';
 import type { SkuAccess } from '../domain/sku-access';
-import { assertFiltersPermitted, searchMayMatchTag } from '../domain/sku-filters';
+import {
+    assertClaimFiltersPermitted,
+    assertFiltersPermitted,
+    searchMayMatchTag,
+} from '../domain/sku-filters';
 import {
     assertChangesUsable,
     assertFieldsWritable,
@@ -923,7 +927,9 @@ export class SkuService {
         }
 
         const now = new Date();
-        const outcome = planSkuUpdate(toUpdateTarget(row), dto, now);
+        const outcome = planSkuUpdate(toUpdateTarget(row), dto, now, {
+            claimVisible: access.claimVisible,
+        });
         if (!outcome.ok) {
             await this.recordDenial(context, row, dto, `${row.skuCode}: ${outcome.problem}`);
             throw AppError.conflict(
@@ -1025,7 +1031,9 @@ export class SkuService {
         const now = new Date();
         const plans: { row: SkuUpdateRow; plan: SkuUpdatePlan }[] = [];
         for (const row of rows) {
-            const outcome = planSkuUpdate(toUpdateTarget(row), dto.changes, now);
+            const outcome = planSkuUpdate(toUpdateTarget(row), dto.changes, now, {
+                claimVisible: access.claimVisible,
+            });
             if (!outcome.ok) problems.push(`${row.skuCode}: ${outcome.problem}`);
             else plans.push({ row, plan: outcome.plan });
         }
@@ -1173,6 +1181,8 @@ export class SkuService {
         // Filtering a column is a read of it: a caller who is not shown tag
         // UIDs may not ask yes/no questions about one either.
         assertFiltersPermitted(query as unknown as Record<string, unknown>, access);
+        // Same rule for the claim state, which an artist is never shown (400).
+        assertClaimFiltersPermitted(query as unknown as Record<string, unknown>, access);
 
         const { total, items } = await this.deps.skus.list({
             productId,
@@ -1208,10 +1218,11 @@ export class SkuService {
         const summary: SkuSummary = {
             productId,
             total: counts.total,
-            byClaimedStatus: counts.byClaimedStatus,
             remainingSupply:
                 product.totalSupply > 0 ? Math.max(0, product.totalSupply - counts.total) : null,
         };
+        // Claim counts are withheld from a claim-blind caller (an artist).
+        if (access.claimVisible) summary.byClaimedStatus = counts.byClaimedStatus;
         if (access.tag) {
             summary.byTagLifecycleState = counts.byTagLifecycleState;
             summary.tagged = counts.tagged;
@@ -1319,7 +1330,8 @@ export class SkuService {
             skuId: row.id,
             skuCode: row.skuCode,
             serialNumber: row.serialNumber,
-            claimedStatus: row.claimedStatus,
+            // Omitted for a claim-blind caller (an artist).
+            ...(access.claimVisible ? { claimedStatus: row.claimedStatus } : {}),
             variantId: row.variantId,
             isActive: row.isActive,
             archivedAt: row.archivedAt?.toISOString() ?? null,
@@ -1386,7 +1398,9 @@ export class SkuService {
             },
         };
 
-        if (access.tag) {
+        // Provenance is claim history, so a claim-blind caller never gets it
+        // even if some role also handed them a tag grant.
+        if (access.tag && access.claimVisible) {
             const history = row.skuHistories[0];
             detail.provenance = {
                 claimCount: row._count.skuClaims,

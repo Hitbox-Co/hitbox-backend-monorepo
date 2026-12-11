@@ -257,6 +257,39 @@ export class OrderRevenueAdapter {
     }
 
     /**
+     * Every unit a settled order sold, each priced as `findAccruableOrderForSku`
+     * prices one unit, plus the unit row and the sale time. Royalty accrues
+     * from this at the sale. Units already taken back on a refund are left out.
+     * An order from before unit rows existed is one entry for the whole order.
+     */
+    async findAccruableUnitsForOrder(orderId: string) {
+        const { hasUnits, units } = await this.orders.findAccruableUnitsForOrder(orderId);
+        if (hasUnits) {
+            return units.map((unit) => ({
+                ...this.toUnitSnapshot(unit),
+                orderLineUnitId: unit.id,
+                skuId: unit.skuId,
+                saleAt: unit.orderLine.order.paidAt ?? unit.orderLine.order.placedAt,
+            }));
+        }
+        const [sale, revenue] = await Promise.all([
+            this.orders.findLegacySale(orderId),
+            this.orders.findOrderRevenue(orderId),
+        ]);
+        if (!sale || !revenue) return [];
+        return [{
+            ...this.toSnapshot(revenue),
+            orderLineUnitId: null,
+            skuId: sale.skuId,
+            saleAt: sale.paidAt ?? sale.placedAt,
+        }];
+    }
+
+    listSettledOrderIds(input: { from: Date | null; to: Date; afterId?: string | null; take: number }) {
+        return this.orders.listSettledOrderIds(input);
+    }
+
+    /**
      * Picks the cost of goods that actually applies to this sale.
      *
      * A drop can carry several price rows — one per market, optionally per

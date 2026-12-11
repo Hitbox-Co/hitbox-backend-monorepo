@@ -27,7 +27,8 @@
     "db:seed:test-refunds": "pnpm --filter @hitbox/database db:seed:test-refunds",
     "db:stripe:test-charges": "pnpm --filter @hitbox/database db:stripe:test-charges",
     "db:link-admin": "pnpm --filter @hitbox/database db:link-admin",
-    "jobs:checkout-sweep": "pnpm --filter ./apps/backend jobs:checkout-sweep"
+    "jobs:checkout-sweep": "pnpm --filter ./apps/backend jobs:checkout-sweep",
+    "jobs:royalty-quarterly-payout": "pnpm --filter ./apps/backend jobs:royalty-quarterly-payout"
   },
   "keywords": [],
   "author": "",

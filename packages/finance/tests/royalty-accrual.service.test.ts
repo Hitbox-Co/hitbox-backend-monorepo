@@ -35,7 +35,10 @@ function makeLedger() {
             const id = byKey.get(key);
             return id ? (rows.get(id) as never) : null;
         }),
-        findByOrder: jest.fn(async () => [] as never[]),
+        // The rows written so far for the order, like the real ledger.
+        findByOrder: jest.fn(async (orderId: string) =>
+            [...rows.values()].filter((row) => row.orderId === orderId) as never[],
+        ),
         markReversed: jest.fn(async () => 1),
         artistIdForUser: jest.fn(async () => null),
     };
@@ -51,7 +54,10 @@ function makeFinanceLedger() {
     };
 }
 
-const ORDER = {
+const SALE_AT = new Date('2026-06-01T14:16:00Z');
+
+/** One sold unit of order-1, as orders' adapter returns it. */
+const UNIT = {
     orderId: 'order-1',
     status: 'PAID',
     buyerId: 'buyer-1',
@@ -64,6 +70,9 @@ const ORDER = {
     costOfGoods: '25.00',
     currency: 'USD',
     quantity: 1,
+    orderLineUnitId: 'unit-1',
+    skuId: 'sku-1',
+    saleAt: SALE_AT,
 };
 
 const RULE = {
@@ -84,7 +93,7 @@ const RULE = {
 };
 
 function build(overrides: {
-    order?: typeof ORDER | null;
+    units?: (typeof UNIT)[];
     rules?: (typeof RULE)[];
 } = {}) {
     const ledger = makeLedger();
@@ -105,10 +114,10 @@ function build(overrides: {
         ledger: ledger as never,
         financeLedger: financeLedger as never,
         orderRevenue: {
-            findAccruableOrderForSku: jest.fn(async () =>
-                (overrides.order === undefined ? ORDER : overrides.order) as never,
-            ),
+            findAccruableOrderForSku: jest.fn(async () => null),
             findOrderRevenue: jest.fn(async () => null),
+            findAccruableUnitsForOrder: jest.fn(async () => (overrides.units ?? [UNIT]) as never),
+            listSettledOrderIds: jest.fn(async () => []),
         },
         eventBus: { publish, subscribe: jest.fn() } as never,
         audit: NOOP_FINANCE_AUDIT,
@@ -118,86 +127,111 @@ function build(overrides: {
     return { service, ledger, financeLedger, publish };
 }
 
-describe('accrueForClaim', () => {
-    const CLAIM = {
-        claimId: 'claim-1',
-        skuId: 'sku-1',
-        productId: 'product-456',
-        userId: 'buyer-1',
-        claimedAt: new Date('2026-06-06T15:15:00Z'),
-    };
-
-    it('accrues the design document’s $11.25 when the tag is tapped', async () => {
+describe('accrueForOrder (royalty at the sale)', () => {
+    /**
+     * The product decision: the artist earns their share at the sale, whether
+     * or not the buyer ever taps the tag. Nothing about a claim is needed.
+     */
+    it('accrues the design document’s $11.25 for an unclaimed unit at the sale', async () => {
         const { service, ledger } = build();
 
-        const result = await service.accrueForClaim(CLAIM);
+        const result = await service.accrueForOrder({ orderId: 'order-1' });
 
         expect(result.accrued).toBe(true);
-        expect(result.entries).toHaveLength(1);
-        expect(result.entries[0]?.amount).toBe('11.25');
-
-        const written = [...ledger.rows.values()][0];
-        expect(written?.status).toBe('ACCRUED');
-        expect(written?.claimId).toBe('claim-1');
-        expect((written?.grossRevenue as Prisma.Decimal).toFixed(2)).toBe('100.00');
-        expect((written?.netProfit as Prisma.Decimal).toFixed(2)).toBe('75.00');
+        expect(result.entries.map((entry) => entry.amount)).toEqual(['11.25']);
+        const written = [...ledger.rows.values()][0]!;
+        expect(written.status).toBe('ACCRUED');
+        expect(written.claimId).toBeNull();
+        expect(written.orderLineUnitId).toBe('unit-1');
+        expect(written.accrualKey).toBe('sale:unit-1:rule:rule-1:payee:artist-123');
+        expect((written.netProfit as Prisma.Decimal).toFixed(2)).toBe('75.00');
     });
 
-    /**
-     * The document's idempotency requirement, at the level it actually has to
-     * hold: the *same claim* processed twice — a redelivered event, a retried
-     * job — must not credit the artist twice.
-     */
-    it('is idempotent: the same claim accrues once, however many times it arrives', async () => {
+    it('dates the entry at the sale and makes it payable once the 30-day return window has closed', async () => {
         const { service, ledger } = build();
+        await service.accrueForOrder({ orderId: 'order-1' });
+        const written = [...ledger.rows.values()][0]!;
+        expect(written.saleAt).toEqual(SALE_AT);
+        expect(written.accruedAt).toEqual(SALE_AT);
+        expect(written.eligibleAt).toEqual(new Date('2026-07-01T14:16:00Z'));
+    });
 
-        const first = await service.accrueForClaim(CLAIM);
-        const second = await service.accrueForClaim(CLAIM);
+    it('resolves the rule at the sale time, not now', async () => {
+        const later = { ...RULE, id: 'rule-late', percentage: D('50'), effectiveFrom: new Date('2026-06-15') };
+        const { service } = build({ rules: [RULE, later] });
+        const result = await service.accrueForOrder({ orderId: 'order-1' });
+        expect(result.entries.map((entry) => entry.amount)).toEqual(['11.25']);
+    });
 
+    it('writes one entry per unit sold', async () => {
+        const { service, ledger } = build({
+            units: [UNIT, { ...UNIT, orderLineUnitId: 'unit-2', skuId: 'sku-2' }],
+        });
+        const result = await service.accrueForOrder({ orderId: 'order-1' });
+        expect(result.entries).toHaveLength(2);
+        expect(ledger.rows.size).toBe(2);
+    });
+
+    /** A replayed payment event and the quarterly catch-up must not pay twice. */
+    it('is idempotent: the same sale accrues once, however many times it arrives', async () => {
+        const { service, ledger } = build();
+        const first = await service.accrueForOrder({ orderId: 'order-1' });
+        const second = await service.accrueForOrder({ orderId: 'order-1' });
         expect(first.accrued).toBe(true);
-        expect(second.accrued).toBe(false);
-        expect(second.reason).toBe('ALREADY_ACCRUED');
+        expect(second).toMatchObject({ accrued: false, reason: 'ALREADY_ACCRUED' });
         expect(ledger.rows.size).toBe(1);
     });
 
     /**
-     * A claim with no order behind it — a giveaway, a promotional send, a
-     * support replacement — owes nobody anything, and must not fail the claim.
+     * The cutover: a unit that already accrued at the claim (old rule, no unit
+     * id on the entry) must not accrue a second time at the sale.
      */
-    it('accrues nothing, without throwing, when no settled order exists', async () => {
-        const { service, ledger } = build({ order: null });
-
-        const result = await service.accrueForClaim(CLAIM);
-
+    it('skips a unit that already accrued at the claim before the change', async () => {
+        const { service, ledger } = build();
+        ledger.rows.set('legacy', {
+            id: 'legacy', orderId: 'order-1', skuId: 'sku-1', orderLineUnitId: null,
+            claimId: 'claim-1', entryType: 'ORIGINAL', status: 'PAID',
+            accrualKey: 'claim:claim-1:rule:rule-1:payee:artist-123',
+        });
+        const result = await service.accrueForOrder({ orderId: 'order-1' });
         expect(result.accrued).toBe(false);
-        expect(result.reason).toBe('NO_ORDER');
+        expect(ledger.rows.size).toBe(1);
+    });
+
+    it('does not re-accrue a unit whose royalty a return already cancelled', async () => {
+        const { service, ledger } = build();
+        ledger.rows.set('gone', {
+            id: 'gone', orderId: 'order-1', skuId: 'sku-1', orderLineUnitId: 'unit-1',
+            entryType: 'ORIGINAL', status: 'REVERSED', accrualKey: 'x',
+        });
+        expect((await service.accrueForOrder({ orderId: 'order-1' })).accrued).toBe(false);
+    });
+
+    it('accrues nothing, without throwing, when the order is not settled', async () => {
+        const { service, ledger } = build({ units: [] });
+        const result = await service.accrueForOrder({ orderId: 'order-1' });
+        expect(result).toMatchObject({ accrued: false, reason: 'NO_ORDER' });
         expect(ledger.rows.size).toBe(0);
     });
 
     it('accrues nothing when no royalty rule is in force', async () => {
         const { service, ledger } = build({ rules: [] });
-
-        const result = await service.accrueForClaim(CLAIM);
-
+        const result = await service.accrueForOrder({ orderId: 'order-1' });
         expect(result.reason).toBe('NO_RULE');
         expect(ledger.rows.size).toBe(0);
     });
 
     it('books the royalty as an expense on the platform ledger', async () => {
         const { service, financeLedger } = build();
-
-        await service.accrueForClaim(CLAIM);
-
-        expect(financeLedger.post).toHaveBeenCalledTimes(1);
+        await service.accrueForOrder({ orderId: 'order-1' });
         const posted = financeLedger.post.mock.calls[0]?.[0] as Record<string, unknown>;
         expect(posted.category).toBe('ROYALTY_EXPENSE');
         expect(posted.direction).toBe('DEBIT');
-        // Keyed, so a retry cannot post the expense twice.
         expect(String(posted.postingKey)).toMatch(/^royalty-expense:/);
     });
 
     it('writes one entry per payee on a multi-party split', async () => {
-        const { service, ledger } = build({
+        const { service } = build({
             rules: [
                 {
                     ...RULE,
@@ -211,10 +245,7 @@ describe('accrueForClaim', () => {
                 },
             ],
         });
-
-        const result = await service.accrueForClaim(CLAIM);
-
-        expect(result.entries).toHaveLength(2);
+        const result = await service.accrueForOrder({ orderId: 'order-1' });
         expect(result.entries.map((entry) => entry.amount)).toEqual(['7.50', '3.75']);
     });
 });
@@ -225,8 +256,9 @@ describe('reverseForOrder', () => {
         orderId: 'order-1',
         ruleId: 'rule-1',
         skuId: 'sku-1',
-        claimId: 'claim-1',
-        accrualKey: 'claim:claim-1:rule:rule-1:payee:artist-123',
+        claimId: null,
+        orderLineUnitId: 'unit-1',
+        accrualKey: 'sale:unit-1:rule:rule-1:payee:artist-123',
         payeeType: 'ARTIST' as const,
         payeeArtistId: 'artist-123',
         payeeOrganizationId: null,
@@ -242,6 +274,8 @@ describe('reverseForOrder', () => {
         adjustsEntryId: null,
         payoutId: null,
         accruedAt: new Date(),
+        saleAt: new Date('2026-06-01'),
+        eligibleAt: new Date('2026-07-01'),
         paidAt: null,
         createdAt: new Date(),
         payeeArtist: null,
@@ -281,11 +315,11 @@ describe('reverseForOrder', () => {
     });
 
     /**
-     * Money already in the artist's bank account cannot be un-sent, so the
-     * reversal becomes a debt against future earnings rather than a status
-     * change on a settled entry.
+     * A late return (after the payout): nothing is taken back from the artist
+     * directly. A negative entry is posted, payable at once, so it is deducted
+     * from the next quarterly payout.
      */
-    it('posts a negative clawback entry when the royalty was already paid', async () => {
+    it('deducts a late return from the next payout when the royalty was already paid', async () => {
         const { service, ledger } = build();
         ledger.findByOrder.mockResolvedValue([
             { ...ACCRUED_ENTRY, status: 'PAID' },
@@ -301,8 +335,40 @@ describe('reverseForOrder', () => {
         expect(clawback?.entryType).toBe('ADJUSTMENT');
         expect(clawback?.adjustsEntryId).toBe('entry-1');
         expect((clawback?.amount as Prisma.Decimal).toFixed(2)).toBe('-11.25');
-        // ACCRUED, so it nets off the payee's next batch.
+        // ACCRUED and payable now, so it lands in the payee's next quarterly batch.
         expect(clawback?.status).toBe('ACCRUED');
+        expect(clawback?.eligibleAt).toBeInstanceOf(Date);
+        expect((clawback?.eligibleAt as Date).getTime()).toBeLessThanOrEqual(Date.now());
+    });
+
+    it('treats a return on an entry already in a scheduled batch as late, leaving the batch intact', async () => {
+        const { service, ledger } = build();
+        ledger.findByOrder.mockResolvedValue([
+            { ...ACCRUED_ENTRY, status: 'PENDING_PAYOUT', payoutId: 'payout-1' },
+        ] as never);
+
+        const result = await service.reverseForOrder(REVERSAL);
+
+        expect(ledger.markReversed).not.toHaveBeenCalled();
+        expect(result.clawbackEntryIds).toHaveLength(1);
+    });
+
+    /** Packing can swap the unit on a line; the unit row id still finds the royalty. */
+    it('matches units by order-line unit id, falling back to sku for entries without one', async () => {
+        const { service, ledger } = build();
+        ledger.findByOrder.mockResolvedValue([
+            { ...ACCRUED_ENTRY, skuId: 'sku-swapped-away' },
+            { ...ACCRUED_ENTRY, id: 'entry-2', orderLineUnitId: 'unit-2', skuId: 'sku-2', accrualKey: 'k2' },
+            { ...ACCRUED_ENTRY, id: 'entry-3', orderLineUnitId: null, skuId: 'sku-3', accrualKey: 'k3' },
+        ] as never);
+
+        const result = await service.reverseForOrder({
+            ...REVERSAL,
+            orderLineUnitIds: ['unit-1'],
+            skuIds: ['sku-1', 'sku-3'],
+        });
+
+        expect(result.reversedEntryIds).toEqual(['entry-1', 'entry-3']);
     });
 
     /** A refund of one unit takes back that unit's royalty, not the order's. */
@@ -310,8 +376,8 @@ describe('reverseForOrder', () => {
         const { service, ledger } = build();
         ledger.findByOrder.mockResolvedValue([
             ACCRUED_ENTRY,
-            { ...ACCRUED_ENTRY, id: 'entry-2', skuId: 'sku-2', claimId: 'claim-2', accrualKey: 'claim:claim-2:rule:rule-1:payee:artist-123' },
-            { ...ACCRUED_ENTRY, id: 'entry-3', skuId: null, accrualKey: 'legacy' },
+            { ...ACCRUED_ENTRY, id: 'entry-2', orderLineUnitId: null, skuId: 'sku-2', claimId: 'claim-2', accrualKey: 'claim:claim-2:rule:rule-1:payee:artist-123' },
+            { ...ACCRUED_ENTRY, id: 'entry-3', orderLineUnitId: null, skuId: null, accrualKey: 'legacy' },
         ] as never);
 
         const result = await service.reverseForOrder({ ...REVERSAL, skuIds: ['sku-2'] });

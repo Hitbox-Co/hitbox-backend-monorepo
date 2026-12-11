@@ -21,6 +21,7 @@ const access: SkuAccess = {
     canSeeMoney: false,
     canManageTags: false,
     canManageUnits: true,
+    claimVisible: true,
     organizationIds: null,
 };
 

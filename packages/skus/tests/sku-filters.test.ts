@@ -28,6 +28,7 @@ const access = (overrides: Partial<SkuAccess> = {}): SkuAccess => ({
     canSeeMoney: false,
     canManageTags: false,
     canManageUnits: true,
+    claimVisible: true,
     organizationIds: null,
     ...overrides,
 });

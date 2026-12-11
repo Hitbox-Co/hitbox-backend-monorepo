@@ -737,7 +737,7 @@ each is gated by its own resource rather than by one "can you see SKUs" flag:
 
 | Block | Gated by | Contains |
 |---|---|---|
-| *(identity)* | always present | `skuId`, `skuCode`, `serialNumber`, `claimedStatus`, `variantId`, `isActive`, `createdAt`, `updatedAt` |
+| *(identity)* | always present | `skuId`, `skuCode`, `serialNumber`, `claimedStatus` (not for artists, see below), `variantId`, `isActive`, `createdAt`, `updatedAt` |
 | `trust` | `collectible-instance` at **FULL** | `resaleBlocked`, `resaleBlockedReason`, `tamperStatus` |
 | `tag` | `nfc-tag-claim` | `tagId`, `tagLifecycleState`, `chip`; `lastTapCounter`, `vendorId`, `provisioningBatchId`, `vendorAuthenticatedAt` (FULL only) |
 
@@ -767,12 +767,24 @@ financial visibility.** A caller who can see that unit #14 belongs to order
 | `HITBOX_SUPPORT` | ✅ | all drops | ❌ *(masked)* | ✅ full | ✅ `***@***` | ✅ | ❌ | ❌ |
 | `BRAND_ADMIN` | ✅ | own org only | ✅ | ❌ | ❌ | ✅ | ✅ | ❌ |
 | `BRAND_EMPLOYEE` | ✅ | own org only | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ |
-| `ARTIST` | ✅ | own org only | ✅ | ❌ | ❌ | ❌ | ✅ *(own)* | ❌ |
+| `ARTIST` | ✅ | own org only *(no claim status)* | ✅ | ❌ | ❌ | ❌ | ✅ *(own)* | ❌ |
 | `HITBOX_ORDER_MANAGER` | ❌ `403` | — | — | — | — | — | — | — |
 | `HITBOX_CONTENT_MANAGER` | ❌ `403` | — | — | — | — | — | — | — |
 | `HITBOX_FINANCE_ADMIN` | ❌ `403` | — | — | — | — | — | — | — |
 | `BUYER_COLLECTOR` | ❌ `403` | — | — | — | — | — | — | — |
 | technical roles | ❌ `403` | — | — | — | — | — | — | — |
+
+**Artists never get claim status.** A claim-blind caller (any
+`brand-artist-record:*:own` grant and no `collectible-instance:*:global`, i.e.
+the ARTIST role, including an artist who is also a brand admin;
+`SkuAccess.claimVisible = false`) gets no `claimedStatus` on list items, detail
+or PATCH responses, no `byClaimedStatus` in the summary (`total` and
+`remainingSupply` stay), and no `provenance`. The `claimedStatus` and `hasOwner`
+filters are refused with 400 `SKUS_FILTER_NOT_ALLOWED`, and the `flagged` edit
+(which reads and writes the claim state) with 403 `SKUS_UPDATE_FORBIDDEN`.
+Archiving a held unit is still refused, but the message is the generic
+"cannot be archived in its current state" with no status. Asserted by
+`packages/skus/tests/claim-visibility.test.ts`.
 
 This table is asserted by
 `packages/skus/tests/sku-access.test.ts`, which reads the **seeded role

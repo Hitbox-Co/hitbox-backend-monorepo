@@ -148,6 +148,11 @@ export type ListPayoutsQuery = z.infer<typeof listPayoutsQuerySchema>;
  * closing their account, say) — deliberately explicit, never a default.
  */
 export const schedulePayoutsSchema = z.object({
+    /**
+     * The quarter to pay, `YYYY-Qn` (calendar quarters, UTC). Defaults to the
+     * last quarter that has ended. A quarter still running is refused.
+     */
+    quarter: z.string().regex(/^\d{4}-Q[1-4]$/).optional(),
     artistId: uuid.optional(),
     organizationId: uuid.optional(),
     currency: z.enum(['USD', 'INR', 'GBP']).optional(),
@@ -290,8 +295,9 @@ export interface RoyaltyEntryView {
     id: string;
     orderId: string;
     ruleId: string;
-    skuId: string | null;
-    claimId: string | null;
+    /** Staff views only. An artist's view never carries the unit or the claim. */
+    skuId?: string | null;
+    claimId?: string | null;
     payee: {
         type: string;
         artistId: string | null;
@@ -311,6 +317,10 @@ export interface RoyaltyEntryView {
     status: string;
     adjustsEntryId: string | null;
     payoutId: string | null;
+    /** When the sale settled. Null on rows the migration could not date. */
+    saleAt: string | null;
+    /** When the entry may first be paid: the end of its 30-day return window. */
+    payableFrom: string | null;
     accruedAt: string;
     paidAt: string | null;
     createdAt: string;
@@ -324,9 +334,12 @@ export interface RoyaltyBalanceView {
     accrued: string;
     pendingPayout: string;
     paid: string;
-    reversed: string;
-    /** accrued + pendingPayout — what is owed but not yet in the bank. */
+    /** Staff views only: the value of sales cancelled by returns. */
+    reversed?: string;
+    /** accrued + pendingPayout — what is owed but not yet in the bank. Never negative in an artist's view. */
     outstanding: string;
+    /** Artist's own view only: how many of their sold units were returned. A count, never an amount. */
+    returns?: number;
     entryCount: number;
     /** The threshold in force, and whether `accrued` has reached it. */
     threshold: string;
@@ -346,6 +359,10 @@ export interface PayoutView {
     entryCount: number;
     thresholdApplied: string | null;
     status: string;
+    /** The quarter this batch pays (`2026-Q4`); null on batches from before quarterly payouts. */
+    periodLabel: string | null;
+    periodStart: string | null;
+    periodEnd: string | null;
     scheduledAt: string;
     approvedById: string | null;
     approvedAt: string | null;
