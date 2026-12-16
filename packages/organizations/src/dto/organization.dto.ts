@@ -1,4 +1,5 @@
 import { OrganizationType } from '@hitbox/database';
+import { queryBoolean } from '@hitbox/shared';
 import { z } from 'zod';
 import {
     ORGANIZATIONS_DEFAULT_LIMIT,
@@ -15,9 +16,9 @@ export const listOrganizationsQuerySchema = z.object({
         .transform((value) => value.toUpperCase())
         .pipe(z.nativeEnum(OrganizationType))
         .optional(),
-    isActive: z.coerce.boolean().optional(),
+    isActive: queryBoolean(),
     /** Omit to list live organizations only. */
-    includeArchived: z.coerce.boolean().default(false),
+    includeArchived: queryBoolean(false),
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce
         .number()

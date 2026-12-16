@@ -6,7 +6,7 @@ import {
     VendorMemberStatus,
     VendorType,
 } from '@hitbox/database';
-import { chipKeyField, chipUidField, refineChip } from '@hitbox/shared';
+import { chipKeyField, chipUidField, queryBoolean, refineChip } from '@hitbox/shared';
 import { z } from 'zod';
 import {
     SUPPLY_DEFAULT_LIMIT,
@@ -81,8 +81,8 @@ export const listVendorsQuerySchema = z.object({
     vendorType: upperEnum(VendorType).optional(),
     /** ISO 3166-1 alpha-2. */
     country: z.string().trim().length(2).toUpperCase().optional(),
-    isActive: z.coerce.boolean().optional(),
-    includeArchived: z.coerce.boolean().default(false),
+    isActive: queryBoolean(),
+    includeArchived: queryBoolean(false),
     ...pagination,
 });
 export type ListVendorsQuery = z.infer<typeof listVendorsQuerySchema>;
@@ -418,7 +418,7 @@ export const listTagsQuerySchema = z.object({
     lifecycleState: upperEnum(TagLifecycleState).optional(),
     qcStatus: upperEnum(QcStatus).optional(),
     /** `true` for chips not yet embedded in an item — i.e. free stock. */
-    unbound: z.coerce.boolean().optional(),
+    unbound: queryBoolean(),
     /** Exact match on the platform code (`NT00000001`), which is printed on the reel. */
     nfcTagCode: z.string().trim().min(1).max(10).optional(),
     ...pagination,

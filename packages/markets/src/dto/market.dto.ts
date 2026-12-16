@@ -1,4 +1,5 @@
 import { Currency } from '@hitbox/database';
+import { queryBoolean } from '@hitbox/shared';
 import { z } from 'zod';
 import { MARKETS_DEFAULT_LIMIT, MARKETS_MAX_LIMIT } from '../constants/markets.constant';
 
@@ -12,8 +13,8 @@ const countryCode = z
 
 export const listMarketsQuerySchema = z.object({
     /** Omit to list live markets only; `true` includes archived ones. */
-    includeArchived: z.coerce.boolean().default(false),
-    isActive: z.coerce.boolean().optional(),
+    includeArchived: queryBoolean(false),
+    isActive: queryBoolean(),
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(MARKETS_MAX_LIMIT).default(MARKETS_DEFAULT_LIMIT),
 });

@@ -1,4 +1,5 @@
 import { AuthorizationDomain, RoleScopeType } from '@hitbox/database';
+import { queryBoolean } from '@hitbox/shared';
 import { z } from 'zod';
 import { isCatalogPermission } from '../domain/permission-catalog';
 
@@ -75,7 +76,7 @@ export const listTeamQuerySchema = z.object({
      * Defaults to HitBox internal staff only — the people who operate the
      * platform. Set `false` to include brand and artist role-holders too.
      */
-    internalOnly: z.coerce.boolean().default(true),
+    internalOnly: queryBoolean(true),
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(20),
 });

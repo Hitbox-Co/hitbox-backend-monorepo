@@ -1,4 +1,5 @@
 import { ApprovalAuthority, ApprovalStatus, ComplianceStatus } from '@hitbox/database';
+import { queryBoolean } from '@hitbox/shared';
 import { z } from 'zod';
 import { RELEASES_DEFAULT_LIMIT, RELEASES_MAX_LIMIT } from '../constants/releases.constant';
 
@@ -10,7 +11,7 @@ export const listReleaseApprovalsQuerySchema = z.object({
     productId: z.string().uuid().optional(),
     approverId: z.string().uuid().optional(),
     /** `true` returns only the newest version per product — the review queue. */
-    latestOnly: z.coerce.boolean().default(false),
+    latestOnly: queryBoolean(false),
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(RELEASES_MAX_LIMIT).default(RELEASES_DEFAULT_LIMIT),
 });
