@@ -53,6 +53,11 @@ export const CONTENT_AUDIT_EVENTS = {
     REMOVE: 'content.reward.remove',
     RESTORE: 'content.reward.restore',
     /** HitBox put specific unclaimed SKUs on a drop's exclusive tier. */
+    /** HitBox moderating one drop's content tier (regular or exclusive). */
+    DROP_CONTENT_SWITCH_OFF: 'content.drop-content.switch-off',
+    DROP_CONTENT_SWITCH_ON: 'content.drop-content.switch-on',
+    DROP_CONTENT_REMOVE: 'content.drop-content.remove',
+    DROP_CONTENT_RESTORE: 'content.drop-content.restore',
     EXCLUSIVE_UNITS_ADD: 'content.drop-exclusive.units-add',
     /** HitBox took specific unclaimed SKUs off a drop's exclusive tier. */
     EXCLUSIVE_UNITS_REMOVE: 'content.drop-exclusive.units-remove',
@@ -153,4 +158,6 @@ export const DROP_CONTENT_ERROR_CODES = {
 export const DROP_CONTENT_EVENTS = {
     /** A buyer opened a drop's content with one of their units for the first time. */
     OPENED: 'content.drop-content.opened',
+    /** HitBox switched a drop's content tier off or on, removed or restored it. */
+    MODERATED: 'content.drop-content.moderated',
 } as const;

@@ -329,6 +329,36 @@ export const AUDIT_EVENT_CATALOG: readonly AuditEventTypeDefinition[] = [
         defaultSeverity: WARNING,
         sourceStories: ['docs/content/drop-content.md'],
     },
+    // HitBox moderating one drop's content tier. Same lock as a collection
+    // reward: the artist can't bring a switched-off or removed tier back.
+    {
+        eventType: 'content.drop-content.switch-off',
+        personaGroup: HITBOX_ADMIN,
+        description: "HitBox staff switched a drop's content tier off and locked it (metadata.reason, dropId, tier).",
+        defaultSeverity: WARNING,
+        sourceStories: ['docs/content/drop-content.md'],
+    },
+    {
+        eventType: 'content.drop-content.switch-on',
+        personaGroup: HITBOX_ADMIN,
+        description: "HitBox staff lifted a switch-off: the drop's content tier is on again.",
+        defaultSeverity: INFO,
+        sourceStories: ['docs/content/drop-content.md'],
+    },
+    {
+        eventType: 'content.drop-content.remove',
+        personaGroup: HITBOX_ADMIN,
+        description: "HitBox staff removed a drop's content tier and locked it (metadata.reason, dropId, tier).",
+        defaultSeverity: WARNING,
+        sourceStories: ['docs/content/drop-content.md'],
+    },
+    {
+        eventType: 'content.drop-content.restore',
+        personaGroup: HITBOX_ADMIN,
+        description: "HitBox staff restored a drop's content tier they had removed, lifting the lock.",
+        defaultSeverity: INFO,
+        sourceStories: ['docs/content/drop-content.md'],
+    },
     {
         eventType: 'content.reward.switch-off',
         personaGroup: HITBOX_ADMIN,

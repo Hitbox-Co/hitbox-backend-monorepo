@@ -176,7 +176,13 @@ export function createContentModule(deps: ContentModuleDeps): ContentModule {
             const staff = deps.guard.requirePermission(REWARD_ADMIN_CAPABILITY, { globalOnly: true });
             const controller = new AdminRewardController(adminRewards);
             const dropController = new AdminDropContentController(
-                new AdminDropContentService({ drops, audit: deps.audit, logger }),
+                new AdminDropContentService({
+                    drops,
+                    audit: deps.audit,
+                    logger,
+                    media: deps.media,
+                    eventBus: deps.eventBus,
+                }),
             );
 
             const router = Router();
@@ -185,7 +191,12 @@ export function createContentModule(deps: ContentModuleDeps): ContentModule {
             // Drop exclusive content — which specific SKUs open it. Literal
             // `/drops` paths first, ahead of `/:rewardId`. Changes are allowed
             // only for units still unclaimed; docs/content/drop-content.md.
+            router.get('/drop-content', staff, dropController.list);
             router.get('/drops/:dropId/content', staff, dropController.tiers);
+            router.get('/drops/:dropId/content/:bundleId', staff, dropController.tier);
+            for (const action of ['switch-off', 'switch-on', 'remove', 'restore'] as const) {
+                router.post(`/drops/:dropId/content/:bundleId/${action}`, staff, dropController.moderate(action));
+            }
             router.get('/drops/:dropId/units', staff, dropController.units);
             router.post('/drops/:dropId/content/:bundleId/units', staff, dropController.addUnits);
             router.post('/drops/:dropId/content/:bundleId/units/remove', staff, dropController.removeUnits);
