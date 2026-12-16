@@ -63,7 +63,7 @@ const RELEASED = { in: [...RELEASED_DROP_STATUSES] } as Prisma.EnumDropStatusFil
 /** How staff filter rewards. LOCKED: switched off or removed by HitBox. */
 export type AdminRewardStatus = 'ON' | 'OFF' | 'REMOVED' | 'LOCKED';
 
-const STATUS_WHERE: Record<AdminRewardStatus, Prisma.ContentBundleWhereInput> = {
+export const STATUS_WHERE: Record<AdminRewardStatus, Prisma.ContentBundleWhereInput> = {
     ON: { isActive: true, archivedAt: null },
     OFF: { isActive: false, archivedAt: null },
     REMOVED: { archivedAt: { not: null } },

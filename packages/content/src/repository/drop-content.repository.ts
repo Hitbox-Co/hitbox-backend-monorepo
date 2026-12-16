@@ -3,6 +3,8 @@ import { Prisma } from '@hitbox/database';
 import type { PrismaClient } from '@hitbox/database';
 import { DROP_CONTENT_ACCESS, RELEASED_DROP_STATUSES } from '../constants/content.constant';
 import type { DropContentTier } from '../constants/content.constant';
+import { STATUS_WHERE } from './content.repository';
+import type { AdminRewardStatus } from './content.repository';
 
 /**
  * Drop content — a drop's regular and SKU-exclusive bundles. Same tables as
@@ -43,6 +45,23 @@ const dropContentSelect = {
 } satisfies Prisma.ContentBundleSelect;
 
 export type DropContentRow = Prisma.ContentBundleGetPayload<{ select: typeof dropContentSelect }>;
+
+/** A drop content bundle with its drop and artist — the staff list across drops. */
+const adminDropContentSelect = {
+    ...dropContentSelect,
+    drop: {
+        select: {
+            id: true,
+            publicCode: true,
+            name: true,
+            status: true,
+            totalSupply: true,
+            artist: { select: { id: true, name: true, slug: true } },
+        },
+    },
+} satisfies Prisma.ContentBundleSelect;
+
+export type AdminDropContentRow = Prisma.ContentBundleGetPayload<{ select: typeof adminDropContentSelect }>;
 
 const DROP_CONTENT_TYPES = [DROP_CONTENT_ACCESS.REGULAR, DROP_CONTENT_ACCESS.EXCLUSIVE];
 
@@ -120,6 +139,57 @@ export class DropContentRepository {
         });
     }
 
+    /**
+     * Staff: every drop's content across the platform, newest change first —
+     * how HitBox sees what artists are putting on their drops.
+     */
+    async adminList(filter: {
+        artistId?: string | undefined;
+        dropId?: string | undefined;
+        tier?: DropContentTier | undefined;
+        status?: AdminRewardStatus | undefined;
+        q?: string | undefined;
+        skip: number;
+        take: number;
+    }): Promise<{ total: number; items: AdminDropContentRow[] }> {
+        const insensitive = Prisma.QueryMode.insensitive;
+        const where: Prisma.ContentBundleWhereInput = {
+            accessType: filter.tier ? DROP_CONTENT_ACCESS[filter.tier] : { in: DROP_CONTENT_TYPES },
+            ...(filter.dropId ? { productId: filter.dropId } : {}),
+            ...(filter.artistId ? { drop: { artistId: filter.artistId } } : {}),
+            ...(filter.status ? STATUS_WHERE[filter.status] : {}),
+            ...(filter.q
+                ? {
+                    OR: [
+                        { name: { contains: filter.q, mode: insensitive } },
+                        { drop: { name: { contains: filter.q, mode: insensitive } } },
+                        { drop: { artist: { name: { contains: filter.q, mode: insensitive } } } },
+                    ],
+                }
+                : {}),
+        };
+        const [total, items] = await Promise.all([
+            this.prisma.contentBundle.count({ where }),
+            this.prisma.contentBundle.findMany({
+                where,
+                select: adminDropContentSelect,
+                orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+                skip: filter.skip,
+                take: filter.take,
+            }),
+        ]);
+        return { total, items };
+    }
+
+    /** The drop's artist and their organization, for the audit record. */
+    async dropOwner(dropId: string): Promise<{ artistId: string | null; organizationId: string | null }> {
+        const row = await this.prisma.drop.findUnique({
+            where: { id: dropId },
+            select: { artistId: true, artist: { select: { organizationId: true } } },
+        });
+        return { artistId: row?.artistId ?? null, organizationId: row?.artist?.organizationId ?? null };
+    }
+
     countExclusive(dropId: string): Promise<number> {
         return this.prisma.contentBundle.count({
             where: { productId: dropId, accessType: DROP_CONTENT_ACCESS.EXCLUSIVE },
@@ -175,6 +245,10 @@ export class DropContentRepository {
             description?: string | null;
             isActive?: boolean;
             archivedAt?: Date | null;
+            /** HitBox moderation only (AdminDropContentService.moderate). */
+            moderationLockedAt?: Date | null;
+            moderationReason?: string | null;
+            moderatedById?: string | null;
         },
         serialNumbers: number[] | undefined,
         now: Date,

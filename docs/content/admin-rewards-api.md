@@ -56,6 +56,11 @@ in `packages/access-control/src/domain/role-catalog.ts`.
 | 4.3 | `POST /admin/rewards/:rewardId/remove` | Remove it and lock it |
 | 4.4 | `POST /admin/rewards/:rewardId/restore` | Lift a HitBox removal |
 
+These routes cover **collection rewards**. A drop's own content (regular and
+exclusive tiers) has the same review and moderation under
+`/admin/rewards/drop-content` and `/admin/rewards/drops/:dropId/content…`. See
+[drop content 4B](drop-content.md#4b-hitbox-admin-reviewing-and-moderating-drop-content).
+
 ---
 
 ## 3. Monitoring

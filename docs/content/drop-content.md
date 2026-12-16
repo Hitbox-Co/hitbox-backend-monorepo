@@ -8,6 +8,7 @@
 >
 > - Artist panel: `/api/v1/artist/drops/:dropId/content` (3)
 > - Buyer app: `/api/v1/rewards/drops/:dropId` and `/api/v1/rewards/units/:skuId` (4)
+> - HitBox admin: choosing exclusive SKUs (4A); reviewing files and moderating (4B)
 >
 > The files are the same kinds as [collection rewards](collection-rewards.md):
 > video, music, GIFs and images, behind private, signed links.
@@ -295,7 +296,7 @@ at global scope (HITBOX_SYSTEM_ADMIN, HITBOX_CONTENT_MANAGER).
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `…/content` | The drop's tiers, with each one's serial list |
+| `GET` | `…/content` | The drop's tiers, with each one's serial list, files and previews (see 4B) |
 | `GET` | `…/units` | The drop's minted SKUs: claim state, whether each can still be changed, and which exclusive tiers it opens |
 | `POST` | `…/content/:bundleId/units` | Put SKUs on an exclusive tier |
 | `POST` | `…/content/:bundleId/units/remove` | Take SKUs off an exclusive tier |
@@ -372,6 +373,101 @@ and the SKU ids.
 
 ---
 
+## 4B. HitBox admin: reviewing and moderating drop content
+
+Staff can see **what artists put on their drops** (every file, its type, and a
+preview) and switch a tier off or remove it, with the same lock as
+[collection rewards](admin-rewards-api.md#4-moderation-switch-off-switch-on-remove-restore).
+Same permission as 4A: `content-unlock:manage` at global scope.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/v1/admin/rewards/drop-content` | Every drop's content across the platform, newest change first |
+| `GET` | `/api/v1/admin/rewards/drops/:dropId/content` | One drop's tiers, each with files and previews |
+| `GET` | `/api/v1/admin/rewards/drops/:dropId/content/:bundleId` | One tier (removed ones included) |
+| `POST` | `…/drops/:dropId/content/:bundleId/switch-off` | Switch it off and lock it. Body `{ "reason" }`, required: the artist sees it |
+| `POST` | `…/drops/:dropId/content/:bundleId/switch-on` | Lift a HitBox switch-off. Body `{ "reason"? }` |
+| `POST` | `…/drops/:dropId/content/:bundleId/remove` | Remove it and lock it. Body `{ "reason" }`, required |
+| `POST` | `…/drops/:dropId/content/:bundleId/restore` | Lift a HitBox removal. Body `{ "reason"? }` |
+
+### `GET /admin/rewards/drop-content`
+
+| Query | Values |
+|---|---|
+| `artistId`, `dropId` | One artist's or one drop's content |
+| `tier` | `REGULAR` · `EXCLUSIVE` |
+| `status` | `ON` · `OFF` · `REMOVED` · `LOCKED` (switched off or removed **by HitBox**) |
+| `q` | Tier, drop or artist name, case-insensitive |
+| `page`, `limit` | Default `1`, `20`; `limit` ≤ 100 |
+
+```json
+{
+  "page": 1, "limit": 20, "total": 1,
+  "items": [
+    {
+      "bundleId": "b9…", "publicCode": "cbd…", "name": "Signed poster",
+      "tier": "EXCLUSIVE", "status": "ON", "serialNumbers": [1],
+      "itemCounts": { "VIDEO": 1, "AUDIO": 0, "GIF": 0, "IMAGE": 1 }, "itemTotal": 2,
+      "moderation": { "locked": false, "reason": null, "lockedAt": null, "byId": null },
+      "drop": { "id": "…", "publicCode": "drp…", "name": "Kaze Tee", "status": "PUBLISHED", "totalSupply": 100 },
+      "artist": { "id": "…", "name": "Kaze", "slug": "kaze" },
+      "createdAt": "…", "updatedAt": "…"
+    }
+  ]
+}
+```
+
+The list has no file links: open the tier for previews.
+
+### The tier view (`…/content` and `…/content/:bundleId`)
+
+`…/content` answers `{ data: { drop, tiers: [view] } }`; `…/content/:bundleId`
+and the moderation calls answer `{ data: view }`.
+
+| Field | Meaning |
+|---|---|
+| `bundleId`, `publicCode`, `name`, `description` | The tier |
+| `tier` | `REGULAR` or `EXCLUSIVE` |
+| `status` | `ON` · `OFF` · `REMOVED`, whoever did it. `isActive`, `removed`, `archivedAt` are the raw flags |
+| `serialNumbers` | `EXCLUSIVE`: the units that open it. `REGULAR`: `[]` |
+| `items[]` | Every file: `kind` (`VIDEO`, `AUDIO`, `GIF`, `IMAGE`), `title`, `fileName`, `mimeType`, `sizeBytes`, `position`, and a signed preview `url` valid `expiresIn` seconds (one hour). Don't store links. `url` is `null` for a deleted or infected file, or without a storage bucket |
+| `itemCounts`, `itemTotal` | Files by kind, and in total |
+| `holders` | Buyers who own (claimed) a unit that opens it now. Staff only: never shown to the artist |
+| `openedBy` | Buyers who have opened it at least once |
+| `moderation` | `{ locked, reason, lockedAt, byId }`. `locked` while a HitBox switch-off or removal stands |
+| `auditTrail` | `{ resourceType: "ContentBundle", resourceId }` for `GET /api/v1/admin/audit/events` |
+
+### Moderation rules
+
+The same as collection rewards:
+
+- **A switch-off or removal is a lock.** While it stands, the artist can still
+  rename the tier and change its files, but can't switch it on or restore it
+  (`409 CONTENT_REWARD_MODERATION_LOCKED`, with the reason).
+- **Staff only undo what staff did.** Switching on or restoring a tier the
+  artist paused or removed themselves is `409 CONTENT_REWARD_NOT_MODERATED`.
+- **Restore lifts the lock entirely.** If HitBox had also switched the tier
+  off, it comes back off, and the artist may switch it on.
+- **Buyers.** Access is decided live, so owners lose it at once and get it back
+  when the lock is lifted. Nothing is deleted.
+- Works on the regular tier and on exclusive tiers.
+
+| Refusal | Code |
+|---|---|
+| Already in that state (off, removed) | `409 CONTENT_REWARD_STATE_UNCHANGED` |
+| Switch off or on a removed tier | `409 DROP_CONTENT_ARCHIVED` |
+| Restore a tier that isn't removed | `409 DROP_CONTENT_NOT_ARCHIVED` |
+| Lift something the artist did | `409 CONTENT_REWARD_NOT_MODERATED` |
+| No reason on switch-off or remove | `400 VALIDATION_ERROR` |
+
+Audited as `content.drop-content.switch-off` and `content.drop-content.remove`
+(WARNING), and `content.drop-content.switch-on` and `content.drop-content.restore`
+(INFO). Each has before/after state and `metadata` `{ action, dropId, artistId, tier, reason }`.
+The domain event `content.drop-content.moderated` carries
+`{ bundleId, dropId, artistId, tier, action, reason, actorId }`.
+
+---
+
 ## 5. Files: types, sizes, links
 
 These are the same rules as [collection rewards 5](collection-rewards.md#5-files-types-sizes-links).
@@ -435,6 +531,8 @@ Domain events (in-process bus):
 | `409` | `ARTIST_PROFILE_LOCKED` | Your artist profile is deactivated or archived |
 | `400` | `DROP_CONTENT_SERIALS_INVALID` | Bad serial list (see 3.2) |
 | `409` | `DROP_CONTENT_UNIT_CLAIMED` | Admin: a SKU is claimed or owned, so its exclusivity can't change (see 4A) |
+| `409` | `CONTENT_REWARD_NOT_MODERATED` | Admin: switch on or restore something the artist did themselves (see 4B) |
+| `409` | `CONTENT_REWARD_STATE_UNCHANGED` | Admin: the tier is already in that state (see 4B) |
 | `400` | `DROP_CONTENT_UNIT_NOT_IN_DROP` | Admin: a SKU isn't a unit of this drop |
 | `400` | `DROP_CONTENT_NOT_EXCLUSIVE` | Admin: the tier is the regular one |
 | `400` | `CONTENT_REWARD_FILE_TYPE` | Not a video, music track, GIF or image, or too big |
