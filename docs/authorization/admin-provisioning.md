@@ -310,10 +310,24 @@ makes them one (see §6a):
 ```
 
 `scopeType` and `organizationId` are both optional. Omitted, the role's natural
-scope is used — `brand_artist` roles are organization-scoped, `end_user` roles
-are own-scoped, everything else is global — so the dashboard does not have to
-know that `BRAND_ADMIN` is org-scoped and `HITBOX_SUPPORT` is not. An
+scope is used — `brand_artist` roles are organization-scoped, `end_user` and
+`vendor` roles are own-scoped, everything else is global — so the dashboard does
+not have to know that `BRAND_ADMIN` is org-scoped and `HITBOX_SUPPORT` is not. An
 org-scoped role without an `organizationId` is a 400.
+
+Each persona family accepts only some scopes, and invitations and direct
+assignment (`POST /admin/authz/users/:userId/roles`) share one rule
+(`allowedScopesFor` in `packages/access-control/src/domain/persona-scope.ts`):
+
+| Persona family | Scopes accepted | Refused (400 `ACCESS_CONTROL_SCOPE_NOT_ALLOWED`) |
+| --- | --- | --- |
+| `brand_artist` | `ORGANIZATION` (`OWN` is corrected to it) | `GLOBAL` |
+| `end_user` | `OWN` | `GLOBAL`, `ORGANIZATION` |
+| `vendor` | `OWN` | `GLOBAL`, `ORGANIZATION` |
+| `hitbox_seller_org` | any | — |
+
+A refused `GLOBAL` is not silently downgraded: it was a deliberate choice, so the
+caller sees it fail.
 
 **201**, and the outcome tells the dashboard what to say:
 
@@ -345,6 +359,7 @@ org-scoped role without an `organizationId` is a 400.
 | `AUTHZ_ROLE_NOT_FOUND` | 404 / 400 | No such role, or it is deactivated |
 | `AUTHZ_FORBIDDEN` | 403 | The role carries permissions you do not hold — the message names them |
 | `AUTHZ_MISSING_ORG_SCOPE` | 400 | Org-scoped role with no `organizationId` |
+| `ACCESS_CONTROL_SCOPE_NOT_ALLOWED` | 400 | The role's persona family does not accept that scope — e.g. an artist role at `GLOBAL`. See the table above |
 | `AUTHZ_ASSIGNMENT_EXISTS` | 409 | An open invitation for this exact grant already exists |
 | `AUTHZ_FORBIDDEN` | 400 | The provider refused to send it; `details.invitationId` points at the `FAILED` row |
 
@@ -372,6 +387,15 @@ and it is already the shape the seeded solo artist has. Artists provisioned befo
 enforced are repaired by `pnpm db:repair:artist-orgs` (dry run by default, `--apply` to write),
 which creates the organization, re-scopes the assignment and adopts the artist's org-less
 drops into it.
+
+Direct role assignment follows the same rule: an artist given the role from the "Manage
+roles" drawer with no organization is filed under their solo organization (named from the
+user's own name and address), and `OWN` is corrected to `ORGANIZATION`. To list existing
+assignments that break the scope rules (read-only, writes nothing):
+
+```bash
+pnpm db:report:role-scopes
+```
 
 ### `GET /invitations` — list them
 

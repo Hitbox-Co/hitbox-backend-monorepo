@@ -150,4 +150,10 @@ export type {
 } from './domain/interfaces/identity-invitations.interface';
 export { UNAVAILABLE_IDENTITY_INVITATIONS } from './domain/interfaces/identity-invitations.interface';
 export type { ISoloOrganizations } from './domain/interfaces/solo-organizations.interface';
+export {
+    allowedScopesFor,
+    defaultScopeFor,
+    isArtistRole,
+    isScopeAllowed,
+} from './domain/persona-scope';
 export { assertCanGrantRole, uncoveredPermissions } from './domain/grantable-roles';

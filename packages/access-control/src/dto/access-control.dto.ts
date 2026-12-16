@@ -108,13 +108,10 @@ export const assignRoleSchema = z
                 message: 'organizationId is required for an ORG-scoped assignment',
             });
         }
-        if (dto.scopeType && dto.scopeType !== RoleScopeType.ORGANIZATION && dto.organizationId) {
-            ctx.addIssue({
-                code: z.ZodIssueCode.custom,
-                path: ['organizationId'],
-                message: `organizationId is only valid for ORG scope, not ${dto.scopeType}`,
-            });
-        }
+        // An organizationId with a non-ORG scope is decided by the service
+        // (resolveAssignmentScope): an artist role sent at OWN with an
+        // organization is corrected to that organization, and every other
+        // mismatch is refused there with ACCESS_CONTROL_SCOPE_NOT_ALLOWED.
     });
 export type AssignRoleDto = z.infer<typeof assignRoleSchema>;
 
@@ -158,13 +155,10 @@ export const inviteStaffSchema = z
                 message: 'organizationId is required for an ORG-scoped invitation',
             });
         }
-        if (dto.scopeType && dto.scopeType !== RoleScopeType.ORGANIZATION && dto.organizationId) {
-            ctx.addIssue({
-                code: z.ZodIssueCode.custom,
-                path: ['organizationId'],
-                message: `organizationId is only valid for ORG scope, not ${dto.scopeType}`,
-            });
-        }
+        // An organizationId with a non-ORG scope is decided by the service
+        // (resolveAssignmentScope): an artist role sent at OWN with an
+        // organization is corrected to that organization, and every other
+        // mismatch is refused there with ACCESS_CONTROL_SCOPE_NOT_ALLOWED.
     });
 export type InviteStaffDto = z.infer<typeof inviteStaffSchema>;
 

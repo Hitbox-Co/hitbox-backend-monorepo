@@ -143,6 +143,8 @@ export function createAccessControlModule(
         eventBus: deps.eventBus,
         cache: invalidator,
         logger,
+        users: userDirectory,
+        ...(deps.soloOrganizations ? { soloOrganizations: deps.soloOrganizations } : {}),
     });
 
     const invitationService = new StaffInvitationService({

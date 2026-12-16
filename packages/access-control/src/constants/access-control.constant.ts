@@ -18,6 +18,12 @@ export const ACCESS_CONTROL_ERROR_CODES = {
     ROLE_IN_USE: 'AUTHZ_ROLE_IN_USE',
     ASSIGNMENT_NOT_FOUND: 'AUTHZ_ASSIGNMENT_NOT_FOUND',
     ASSIGNMENT_EXISTS: 'AUTHZ_ASSIGNMENT_EXISTS',
+    /**
+     * The role's persona family does not allow the requested scope: a
+     * brand/artist role at GLOBAL, or an end_user/vendor role at anything but
+     * OWN. See `allowedScopesFor` in domain/persona-scope.ts.
+     */
+    SCOPE_NOT_ALLOWED: 'ACCESS_CONTROL_SCOPE_NOT_ALLOWED',
 } as const;
 
 export const ACCESS_CONTROL_EVENTS = {

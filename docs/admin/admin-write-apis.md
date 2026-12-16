@@ -907,14 +907,29 @@ Requires `employee-role-mgmt:assign`.
 {
   "roleId": "r-1…",
   "scopeType": "ORGANIZATION",       // optional — defaults to the role's natural scope
-  "organizationId": "org-1…"         // required for ORG scope, forbidden otherwise
+  "organizationId": "org-1…"         // required for ORG scope; see the table below
 }
 ```
 
 → `201 { "data": AssignmentResponse }`
 
+**The scope is decided by the role's persona family (`entityGroup`), not trusted
+from the caller.** Direct assignment and invitations apply the same rule.
+
+| Persona family | Scopes accepted | Omitted → | What happens otherwise |
+|---|---|---|---|
+| `brand_artist` (ARTIST, BRAND_ADMIN, BRAND_EMPLOYEE) | `ORGANIZATION` | `ORGANIZATION` | `OWN` is corrected to `ORGANIZATION`. `GLOBAL` is refused (400). With no `organizationId`, a solo `ARTIST_INDIVIDUAL` organization is created or reused for the user and the role is scoped to it |
+| `end_user` | `OWN` | `OWN` | `GLOBAL` or `ORGANIZATION` is refused (400) |
+| `vendor` | `OWN` | `OWN` | `GLOBAL` or `ORGANIZATION` is refused (400) |
+| `hitbox_seller_org` (HitBox staff) | any | `GLOBAL` | — |
+
+The response carries the scope actually stored, so read `scopeType` and
+`organizationId` from it rather than echoing what was sent. The duplicate check
+(`ASSIGNMENT_EXISTS`) runs against the corrected scope.
+
 | Code | Status | When |
 |---|---|---|
+| `ACCESS_CONTROL_SCOPE_NOT_ALLOWED` | 400 | The role's persona family does not accept that scope (`"ARTIST cannot be assigned at GLOBAL scope."`), or an `organizationId` was sent with a non-organization scope. `details.allowedScopes` lists what it accepts |
 | `ACCESS_CONTROL_ASSIGNMENT_EXISTS` | 409 | Already holds it at that scope |
 | `ACCESS_CONTROL_MISSING_ORG_SCOPE` | 400 | ORG-scoped role with no `organizationId` |
 | `ACCESS_CONTROL_ROLE_NOT_FOUND` | 404 | Unknown or deactivated role |

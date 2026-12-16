@@ -26,4 +26,16 @@ export class UserDirectoryRepository {
             select: { id: true },
         });
     }
+
+    /**
+     * Name and address of an existing account, for one purpose only: filing a
+     * self-releasing artist granted a role directly under their own solo
+     * organization (the invitation path has the address from the form).
+     */
+    async findContactById(id: string): Promise<{ email: string; fullName: string | null } | null> {
+        return this.prisma.user.findUnique({
+            where: { id },
+            select: { email: true, fullName: true },
+        });
+    }
 }

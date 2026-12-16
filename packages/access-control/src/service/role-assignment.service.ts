@@ -9,6 +9,8 @@ import {
 } from '../constants/access-control.constant';
 import { assertCanGrantRole } from '../domain/grantable-roles';
 import type { IGrantsInvalidator } from '../domain/interfaces/grants-invalidator.interface';
+import type { ISoloOrganizations } from '../domain/interfaces/solo-organizations.interface';
+import { resolveAssignmentScope } from '../domain/persona-scope';
 import type { AssignRoleDto, ListTeamQuery } from '../dto/access-control.dto';
 import type { RoleRepository } from '../repository/role.repository';
 import type {
@@ -60,6 +62,16 @@ export interface RoleAssignmentServiceDeps {
     /** Evicts the user's cached grants. Awaited, never fire-and-forget. */
     cache: IGrantsInvalidator;
     logger: Logger;
+    /**
+     * Where an artist granted a role with no organization is filed — the same
+     * port the invitation flow uses. Optional so unit tests can omit it; when
+     * absent such a grant is refused with MISSING_ORG_SCOPE.
+     */
+    soloOrganizations?: ISoloOrganizations;
+    /** The target user's name and address, for naming that solo organization. */
+    users?: {
+        findContactById(id: string): Promise<{ email: string; fullName: string | null } | null>;
+    };
 }
 
 /**
@@ -171,15 +183,31 @@ export class RoleAssignmentService {
             });
         }
 
-        // Fall back to the role's natural scope so a caller does not have to
-        // know that BRAND_ADMIN is org-scoped and HITBOX_SUPPORT is not.
-        const scopeType = input.dto.scopeType ?? defaultScopeFor(role.entityGroup);
-        const scopeId = scopeType === RoleScopeType.ORGANIZATION ? (input.dto.organizationId ?? null) : null;
-
-        if (scopeType === RoleScopeType.ORGANIZATION && !scopeId) {
-            throw AppError.badRequest(
-                `${role.name} is organization-scoped; an organizationId is required`,
-                ACCESS_CONTROL_ERROR_CODES.MISSING_ORG_SCOPE,
+        // The scope is decided by the role's persona family, not trusted from
+        // the caller — the same rule invitations use (domain/persona-scope.ts).
+        // An artist at OWN is corrected to ORGANIZATION; an artist at GLOBAL,
+        // or an end_user/vendor role anywhere but OWN, is refused. Everything
+        // below — the duplicate check included — sees the corrected scope.
+        const { scopeType, scopeId, soloOrganization } = await resolveAssignmentScope({
+            role,
+            requestedScope: input.dto.scopeType,
+            requestedOrganizationId: input.dto.organizationId,
+            soloOrganizations: this.deps.soloOrganizations,
+            soloOwner: async () => {
+                const contact = await this.deps.users?.findContactById(input.userId);
+                if (!contact) {
+                    throw AppError.notFound(
+                        'User not found; cannot file the artist under a solo organization',
+                        ACCESS_CONTROL_ERROR_CODES.ASSIGNMENT_NOT_FOUND,
+                    );
+                }
+                return { name: contact.fullName, email: contact.email.toLowerCase() };
+            },
+        });
+        if (soloOrganization) {
+            this.deps.logger.info(
+                { userId: input.userId, organizationId: soloOrganization.id, organizationName: soloOrganization.name },
+                'artist role assigned without an organization — filed under a solo organization',
             );
         }
 
@@ -282,19 +310,6 @@ export class RoleAssignmentService {
             revokedById: input.revokedById,
         });
         return toResponse(revoked);
-    }
-}
-
-/** A role's natural assignment breadth, from its persona family. */
-function defaultScopeFor(entityGroup: string): RoleScopeType {
-    switch (entityGroup) {
-        case 'brand_artist':
-            return RoleScopeType.ORGANIZATION;
-        case 'end_user':
-        case 'vendor':
-            return RoleScopeType.OWN;
-        default:
-            return RoleScopeType.GLOBAL;
     }
 }
 
