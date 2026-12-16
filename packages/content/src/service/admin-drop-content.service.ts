@@ -170,7 +170,7 @@ export class AdminDropContentService {
             skip: (query.page - 1) * query.limit,
             take: query.limit,
         });
-        return { page: query.page, limit: query.limit, total, items: items.map(listRow) };
+        return { page: query.page, limit: query.limit, total, items: items.flatMap(listRow) };
     }
 
     /**
@@ -469,8 +469,11 @@ function moderationView(row: Pick<DropContentRow, 'moderationLockedAt' | 'modera
     };
 }
 
-function listRow(row: AdminDropContentRow): AdminDropContentListRow {
-    return {
+/** Empty for a bundle with no drop: the query excludes those, this is the backstop. */
+function listRow(row: AdminDropContentRow): AdminDropContentListRow[] {
+    const drop = row.drop;
+    if (!drop) return [];
+    return [{
         bundleId: row.id,
         publicCode: row.publicCode,
         name: row.name,
@@ -481,16 +484,16 @@ function listRow(row: AdminDropContentRow): AdminDropContentListRow {
         itemTotal: row.contentBundleItems.length,
         moderation: moderationView(row),
         drop: {
-            id: row.drop!.id,
-            publicCode: row.drop!.publicCode,
-            name: row.drop!.name,
-            status: row.drop!.status,
-            totalSupply: row.drop!.totalSupply,
+            id: drop.id,
+            publicCode: drop.publicCode,
+            name: drop.name,
+            status: drop.status,
+            totalSupply: drop.totalSupply,
         },
-        artist: row.drop?.artist ?? null,
+        artist: drop.artist ?? null,
         createdAt: row.createdAt.toISOString(),
         updatedAt: row.updatedAt.toISOString(),
-    };
+    }];
 }
 
 function moderationSnapshot(row: DropContentRow) {

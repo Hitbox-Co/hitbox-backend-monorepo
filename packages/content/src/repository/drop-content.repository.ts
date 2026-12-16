@@ -155,7 +155,9 @@ export class DropContentRepository {
         const insensitive = Prisma.QueryMode.insensitive;
         const where: Prisma.ContentBundleWhereInput = {
             accessType: filter.tier ? DROP_CONTENT_ACCESS[filter.tier] : { in: DROP_CONTENT_TYPES },
-            ...(filter.dropId ? { productId: filter.dropId } : {}),
+            // OWNER_ONLY is not only a drop's regular tier: older bundles on a
+            // collection use it too. Drop content is the bundles on a drop.
+            productId: filter.dropId ?? { not: null },
             ...(filter.artistId ? { drop: { artistId: filter.artistId } } : {}),
             ...(filter.status ? STATUS_WHERE[filter.status] : {}),
             ...(filter.q

@@ -142,6 +142,16 @@ describe('staff see what the artist put on a drop', () => {
         expect(page.items[0]).not.toHaveProperty('items');
     });
 
+    it('skips a bundle with no drop instead of failing the page', async () => {
+        const { service, drops } = build();
+        drops.adminList.mockResolvedValueOnce({
+            total: 1,
+            items: [{ ...tierRow({ accessType: 'OWNER_ONLY', productId: null }), drop: null } as never],
+        });
+        const page = await service.list({ page: 1, limit: 20 });
+        expect(page.items).toEqual([]);
+    });
+
     it('validates the list query', () => {
         expect(adminListDropContentQuerySchema.parse({ tier: 'REGULAR', status: 'LOCKED' })).toMatchObject({
             tier: 'REGULAR', status: 'LOCKED', page: 1, limit: 20,
