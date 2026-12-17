@@ -60,7 +60,10 @@ const NO_SHIPPING = '0.00';
 interface Line {
     productId: string;
     variantId: string | null;
+    /** For a box: the number of boxes. */
     quantity: number;
+    /** Box only: the variant picked for each part. */
+    parts?: { productId: string; variantId: string }[];
 }
 
 /** What `checkout` reads that is not in the request body. */
@@ -297,6 +300,7 @@ export class CheckoutService {
                 variantId: line.variantId,
                 marketId,
                 quantity: line.quantity,
+                parts: line.parts ?? null,
                 buyerId,
                 shippingAddressId: addresses.shippingId,
                 billingAddressId: addresses.billingId,
@@ -317,26 +321,14 @@ export class CheckoutService {
             const lineSubtotal = new Prisma.Decimal(sale.unitPrice).times(line.quantity);
             // Tax on the line's whole price, so rounding happens once per line like the invoice.
             const estimate = this.deps.tax
-                ? await this.deps.tax.estimate({
-                    productId: sale.productId,
-                    countryCode: addresses.billing?.countryCode ?? null,
-                    stateCode: addresses.billing?.state ?? null,
-                    currency: sale.currency,
-                    unitPrice: lineSubtotal.toFixed(2),
-                })
+                ? await this.estimateSale(sale, lineSubtotal, addresses.billing)
                 : null;
             if (index === 0 && this.deps.tax) {
                 // The top-level fields describe one unit of the first line. For a single
                 // unit that is the estimate just made; otherwise one more call for the unit.
                 firstEstimate = line.quantity === 1
                     ? estimate
-                    : await this.deps.tax.estimate({
-                        productId: sale.productId,
-                        countryCode: addresses.billing?.countryCode ?? null,
-                        stateCode: addresses.billing?.state ?? null,
-                        currency: sale.currency,
-                        unitPrice: sale.unitPrice,
-                    });
+                    : await this.estimateSale(sale, new Prisma.Decimal(sale.unitPrice), addresses.billing);
             }
             // Shipping for this line's quantity, from the market's rates (zero if none applies).
             const shipping = new Prisma.Decimal(sale.shippingAmount ?? NO_SHIPPING);
@@ -361,6 +353,7 @@ export class CheckoutService {
                 lineTotal: lineSubtotal.plus(shipping).toFixed(2),
                 availability: sale.availability,
                 unavailableReason: sale.unavailableReason,
+                parts: sale.parts ?? null,
             });
         }
 
@@ -393,13 +386,7 @@ export class CheckoutService {
                 // Tax is recomputed on what is paid for the goods, as the order will freeze it.
                 if (this.deps.tax && alloc.amountMinor > 0) {
                     const net = new Prisma.Decimal(entry.lineSubtotal).minus(new Prisma.Decimal(alloc.amountMinor).div(100));
-                    const re = await this.deps.tax.estimate({
-                        productId: entry.productId,
-                        countryCode: addresses.billing?.countryCode ?? null,
-                        stateCode: addresses.billing?.state ?? null,
-                        currency: sales[0]!.sale.currency,
-                        unitPrice: net.toFixed(2),
-                    });
+                    const re = await this.estimateSale(sales[index]!.sale, net, addresses.billing);
                     taxTotal = taxTotal.minus(entry.taxAmount).plus(re.taxAmount);
                     entry.taxAmount = new Prisma.Decimal(re.taxAmount).toFixed(2);
                 }
@@ -507,6 +494,7 @@ export class CheckoutService {
                 variantId: line.variantId,
                 marketId,
                 quantity: line.quantity,
+                parts: line.parts ?? null,
             });
             if (sale.availability !== 'IN_STOCK') continue;
             if (!(await this.isTaxedWithoutAddress(sale))) continue;
@@ -524,9 +512,67 @@ export class CheckoutService {
         productId: string;
         currency: string;
         unitPrice: string;
+        parts?: { productId: string }[] | null;
     }): Promise<boolean> {
         if (!this.deps.tax || !new Prisma.Decimal(sale.unitPrice).gt(0)) return false;
-        return this.deps.tax.taxedByDefault({ productId: sale.productId, currency: sale.currency });
+        // A box is taxed through its parts.
+        const productIds = sale.parts?.length ? sale.parts.map((p) => p.productId) : [sale.productId];
+        for (const productId of productIds) {
+            if (await this.deps.tax.taxedByDefault({ productId, currency: sale.currency })) return true;
+        }
+        return false;
+    }
+
+    /**
+     * The tax inside `amount` for one quoted line. A box (a sale with `parts`) is
+     * taxed part by part, each with its own drop's tax rules, on its share of
+     * `amount`, exactly as the order freezes it; the results are added up.
+     */
+    private async estimateSale(
+        sale: QuotedSale,
+        amount: Prisma.Decimal,
+        billing: { countryCode: string; state: string | null } | null,
+    ): Promise<Awaited<ReturnType<ITaxEstimator['estimate']>>> {
+        const tax = this.deps.tax!;
+        const base = {
+            countryCode: billing?.countryCode ?? null,
+            stateCode: billing?.state ?? null,
+            currency: sale.currency,
+        };
+        const parts = sale.parts ?? [];
+        if (parts.length === 0) {
+            return tax.estimate({ ...base, productId: sale.productId, unitPrice: amount.toFixed(2) });
+        }
+        const whole = parts.reduce((sum, p) => sum.plus(p.subtotal), new Prisma.Decimal(0));
+        const results = await Promise.all(
+            parts.map((part) =>
+                tax.estimate({
+                    ...base,
+                    productId: part.productId,
+                    unitPrice: (whole.gt(0)
+                        ? new Prisma.Decimal(part.subtotal).times(amount).dividedBy(whole)
+                        : new Prisma.Decimal(0)
+                    ).toDecimalPlaces(2).toFixed(2),
+                }),
+            ),
+        );
+        const sum = (pick: (r: (typeof results)[number]) => string) =>
+            results.reduce((total, r) => total.plus(pick(r)), new Prisma.Decimal(0));
+        const subtotal = sum((r) => r.subtotal);
+        const taxAmount = sum((r) => r.taxAmount);
+        const rates = new Set(results.map((r) => r.taxRate));
+        return {
+            countryCode: results[0]!.countryCode,
+            stateCode: results[0]!.stateCode,
+            taxType: results.find((r) => r.taxType !== null)?.taxType ?? null,
+            // One rate when the parts share it; otherwise the box's effective rate.
+            taxRate: rates.size === 1
+                ? results[0]!.taxRate
+                : (subtotal.gt(0) ? taxAmount.dividedBy(subtotal).times(100) : new Prisma.Decimal(0)).toFixed(3),
+            subtotal: subtotal.toFixed(2),
+            taxAmount: taxAmount.toFixed(2),
+            totalAmount: subtotal.plus(taxAmount).toFixed(2),
+        };
     }
 
     /**

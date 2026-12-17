@@ -1,5 +1,6 @@
 import { Prisma } from '@hitbox/database';
 import type { OrderWriteRepository } from '../repository/order-write.repository';
+import type { BasketLine } from './checkout-key';
 import { itemDiscountOf, netUnitPrice, shippingWaivedOf } from './line-discount';
 
 /**
@@ -17,13 +18,35 @@ import { itemDiscountOf, netUnitPrice, shippingWaivedOf } from './line-discount'
  * two shapes are checked against each other, by assignment.
  */
 
+/** A basket line from another module, in orders' shape. */
+function toBasketLine(l: {
+    productId: string;
+    variantId?: string | null;
+    quantity: number;
+    parts?: { productId: string; variantId?: string | null }[] | null;
+}): BasketLine {
+    return {
+        productId: l.productId,
+        variantId: l.variantId ?? null,
+        quantity: l.quantity,
+        ...(l.parts && l.parts.length > 0
+            ? { parts: l.parts.map((p) => ({ productId: p.productId, variantId: p.variantId ?? null })) }
+            : {}),
+    };
+}
+
 /** Matches `IOrderLedger` in @hitbox/payments. */
 export class OrderLedgerAdapter {
     constructor(private readonly orders: OrderWriteRepository) { }
 
     async placeOrder(input: {
         buyerId: string;
-        lines: { productId: string; variantId?: string | null; quantity: number }[];
+        lines: {
+            productId: string;
+            variantId?: string | null;
+            quantity: number;
+            parts?: { productId: string; variantId?: string | null }[] | null;
+        }[];
         marketId?: string | null;
         holdSeconds: number;
         termsAccepted: boolean;
@@ -34,11 +57,7 @@ export class OrderLedgerAdapter {
     }) {
         const placed = await this.orders.placeOrder({
             buyerId: input.buyerId,
-            lines: input.lines.map((l) => ({
-                productId: l.productId,
-                variantId: l.variantId ?? null,
-                quantity: l.quantity,
-            })),
+            lines: input.lines.map(toBasketLine),
             marketId: input.marketId ?? null,
             holdSeconds: input.holdSeconds,
             termsAccepted: input.termsAccepted,
@@ -75,6 +94,7 @@ export class OrderLedgerAdapter {
                 lineTotal: l.lineTotal.toFixed(2),
                 skuIds: l.skuIds,
                 reservationIds: l.reservationIds,
+                group: l.group ?? null,
             })),
         };
     }
@@ -85,6 +105,7 @@ export class OrderLedgerAdapter {
         variantId?: string | null;
         marketId?: string | null;
         quantity?: number;
+        parts?: { productId: string; variantId?: string | null }[] | null;
         buyerId?: string | null;
         shippingAddressId?: string | null;
         billingAddressId?: string | null;
@@ -92,6 +113,7 @@ export class OrderLedgerAdapter {
         const quote = await this.orders.quote({
             productId: input.productId,
             variantId: input.variantId ?? null,
+            parts: input.parts?.map((p) => ({ productId: p.productId, variantId: p.variantId ?? null })) ?? null,
             marketId: input.marketId ?? null,
             ...(input.quantity ? { quantity: input.quantity } : {}),
             buyerId: input.buyerId ?? null,
@@ -110,6 +132,13 @@ export class OrderLedgerAdapter {
             availableUnits: quote.availableUnits,
             /** What shipping costs for the asked-for quantity, tax included. */
             shippingAmount: quote.shippingAmount.toFixed(2),
+            /** Box only: the price split per part, as checkout will freeze it. */
+            parts: quote.parts?.map((p) => ({
+                productId: p.productId,
+                variantId: p.variantId,
+                quantity: p.quantity,
+                subtotal: p.subtotal.toFixed(2),
+            })) ?? null,
         };
     }
 
@@ -197,12 +226,17 @@ export class OrderLedgerAdapter {
 
     findOpenCheckout(input: {
         buyerId: string;
-        lines: { productId: string; variantId: string | null; quantity: number }[];
+        lines: {
+            productId: string;
+            variantId: string | null;
+            quantity: number;
+            parts?: { productId: string; variantId?: string | null }[] | null;
+        }[];
         marketId: string | null;
         clientRequestKey?: string | null;
         couponCode?: string | null;
     }) {
-        return this.orders.findOpenCheckout(input);
+        return this.orders.findOpenCheckout({ ...input, lines: input.lines.map(toBasketLine) });
     }
 
     releaseExpiredReservations(now: Date): Promise<number> {

@@ -13,6 +13,11 @@ export const addCartItemSchema = z
         variantId: uuid.optional(),
         /** How many to add (default 1). Adding something already in the cart changes nothing: use PATCH /cart/:itemId. */
         quantity: quantity.optional(),
+        /**
+         * Box (group drop) only: the variant picked for each part that has
+         * variants. The same box with different picks is a separate row.
+         */
+        parts: z.array(z.object({ productId: uuid, variantId: uuid }).strict()).max(10).optional(),
     })
     .strict();
 
@@ -31,7 +36,9 @@ export interface CartItemView {
     id: string;
     productId: string;
     variant: { id: string; label: string } | null;
-    /** Units wanted. */
+    /** Box only (else null): the variant picked for each part, with its label. */
+    parts: { productId: string; name: string; variantId: string; label: string }[] | null;
+    /** Units wanted (boxes, for a box). */
     quantity: number;
     addedAt: string;
     /** Null only if the drop row itself is gone (drops are soft-deleted, so in practice never). */
@@ -44,7 +51,13 @@ export interface CartView {
      * The whole cart as a `POST /checkout` body: every purchasable row as an
      * `items` line. Send it as is to pay for the cart in ONE order.
      */
-    checkoutItems: { productId: string; variantId: string | null; quantity: number }[];
+    checkoutItems: {
+        productId: string;
+        variantId: string | null;
+        quantity: number;
+        /** Box only: the part picks, ready for `items[].parts`. */
+        parts?: { productId: string; variantId: string }[];
+    }[];
     summary: {
         itemCount: number;
         /** Rows that `POST /checkout` would accept right now. */

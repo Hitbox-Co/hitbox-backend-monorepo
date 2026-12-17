@@ -186,6 +186,12 @@ export interface OrderDetail extends OrderListItem {
         id: string;
         position: number;
         product: { id: string; name: string; code: string };
+        /**
+         * Set when this line is one part of a box (group drop): the box, a key shared
+         * by the part lines of that box, and how many boxes. Lines with the same
+         * `group.key` are drawn together as one box. docs/products/group-drops.md.
+         */
+        group: { dropId: string; name: string; key: string; quantity: number } | null;
         quantity: number;
         unitPrice: string;
         subtotal: string;

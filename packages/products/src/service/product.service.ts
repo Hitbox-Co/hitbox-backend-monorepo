@@ -5,6 +5,7 @@ import { AppError } from '@hitbox/shared';
 import type { IEventBus } from '@hitbox/shared';
 import { ComplianceStatus, DropStatus, Prisma } from '@hitbox/database';
 import {
+    GROUP_PARTS_EDITABLE_STATUSES,
     PRODUCT_AUDIT_EVENTS,
     PRODUCT_CODE_MAX_ATTEMPTS,
     PRODUCT_CODE_UNIQUE_LENGTH,
@@ -37,7 +38,9 @@ import type {
     ProductPriceInput,
     ProductPriceResponse,
     ClearedReview,
+    CreateGroupDropDto,
     PublishProductDto,
+    ReplaceGroupPartsDto,
     ReplaceProductImagesDto,
     SetProductPricesDto,
     SetRewardPointsDto,
@@ -46,6 +49,7 @@ import type {
     UpdateProductPriceDto,
 } from '../dto/product.dto';
 import type {
+    GroupPartCandidate,
     NormalisedImage,
     NormalisedPrice,
     ProductImageRow,
@@ -178,6 +182,30 @@ export interface ProductResponse {
         totalSupply: number | null;
         isActive: boolean;
     }[];
+    /** SINGLE: a drop with its own units. GROUP: a box of other drops (see `parts`). */
+    kind: 'SINGLE' | 'GROUP';
+    /**
+     * What is in a box, in order; empty for a SINGLE drop. A part with
+     * `variants` needs one picked at checkout (`items[].parts`).
+     */
+    parts: GroupPartView[];
+}
+
+/** One part of a box as the API returns it. */
+export interface GroupPartView {
+    dropId: string;
+    name: string;
+    /** Units of this drop in one box. */
+    quantity: number;
+    image: string | null;
+    variantMode: string | null;
+    /** Active variants. Non-empty means the buyer must choose one. */
+    variants: {
+        id: string;
+        variantCode: string;
+        label: string;
+        options: { dimension: string; value: string; label: string; hexCode: string | null }[];
+    }[];
 }
 
 /**
@@ -258,6 +286,8 @@ export class ProductService {
     ): Promise<
         ProductResponse & {
             performance: ProductPerformance;
+            /** Box only: boxes sold, on hold, and left under `totalSupply`. */
+            boxes?: { sold: number; held: number; remaining: number };
             skuUnits: {
                 page: number;
                 limit: number;
@@ -285,9 +315,16 @@ export class ProductService {
             }),
         ]);
 
+        // A box has no units of its own; what it has sold is counted in boxes.
+        const boxes = product.kind === 'GROUP'
+            ? await this.deps.products.groupBoxesTaken(product.id, new Date())
+            : null;
         return {
             ...this.toResponse(product),
             performance,
+            ...(boxes
+                ? { boxes: { ...boxes, remaining: Math.max(product.totalSupply - boxes.sold - boxes.held, 0) } }
+                : {}),
             skuUnits: {
                 page: input.skuPage,
                 limit: input.skuLimit,
@@ -318,7 +355,14 @@ export class ProductService {
      * This is the "product upload" the admin wizard submits: one request that
      * either produces a drop with N serialized units or produces nothing.
      */
-    async create(dto: CreateProductDto): Promise<ProductResponse & { skus?: SkuMintOutcome }> {
+    async create(
+        dto: CreateProductDto,
+        options: {
+            /** Internal: `createGroup` makes a box through the same path. */
+            kind?: 'GROUP';
+            afterCreate?: (tx: Prisma.TransactionClient, created: { id: string }) => Promise<void>;
+        } = {},
+    ): Promise<ProductResponse & { skus?: SkuMintOutcome }> {
         const {
             groupCode: groupSuffix,
             collectionId,
@@ -422,6 +466,7 @@ export class ProductService {
                     // @default(uuid()) — Prisma will not generate it.
                     id: randomUUID(),
                     groupCode,
+                    ...(options.kind ? { kind: options.kind } : {}),
                     complianceStatus: ComplianceStatus.PENDING,
                     isActive: true,
                     createdAt: now,
@@ -475,6 +520,7 @@ export class ProductService {
                                     tx,
                                 );
                             }
+                            await options.afterCreate?.(tx, created);
                         },
                 );
                 await this.deps.eventBus.publish(PRODUCT_EVENTS.PRODUCT_CREATED, {
@@ -502,6 +548,19 @@ export class ProductService {
     async update(id: string, dto: UpdateProductDto): Promise<ProductResponse> {
         const current = await this.requireById(id); // 404 before update
         const { collectionId, artistId, organizationId, dropType: dropTypeCode, ...fields } = dto;
+
+        // A box's owner comes from its parts, and it has no type of its own.
+        if (
+            current.kind === 'GROUP' &&
+            (collectionId !== undefined || artistId !== undefined ||
+                organizationId !== undefined || dropTypeCode !== undefined)
+        ) {
+            throw AppError.badRequest(
+                'A box takes its organization and artist from its parts and has no drop type or collection. ' +
+                'Change its parts with PUT /admin/products/:id/parts.',
+                PRODUCTS_ERROR_CODES.NOT_FOR_GROUP,
+            );
+        }
 
         // Re-checked only when either side of the pairing changes, so an
         // unrelated edit never trips over a pairing that predates the rule.
@@ -675,9 +734,13 @@ export class ProductService {
             );
         }
 
+        // A box sells its parts' units: it needs parts, and every part must be
+        // a live drop with units to take.
+        if (product.kind === 'GROUP') {
+            await this.assertGroupPublishable(product);
+        } else if (product.totalSupply > 0) {
         // A drop declaring supply but holding no serialized units would be
         // purchasable with nothing to deliver.
-        if (product.totalSupply > 0) {
             const minted = await this.deps.products.countSkus(input.id);
             if (minted === 0) {
                 throw AppError.badRequest(
@@ -1283,7 +1346,159 @@ export class ProductService {
                 totalSupply: variant.totalSupply,
                 isActive: variant.isActive,
             })),
+            // `?? 'SINGLE'` / `?? []`: drops cached before boxes existed lack both.
+            kind: product.kind ?? 'SINGLE',
+            parts: (product.groupItems ?? []).map((item) => ({
+                dropId: item.child.id,
+                name: item.child.name,
+                quantity: item.quantity,
+                image: item.child.dropImages[0]
+                    ? this.deps.mediaUrls?.publicUrl(item.child.dropImages[0].asset.storageRef) ?? null
+                    : null,
+                variantMode: item.child.dropType?.variantMode ?? null,
+                variants: item.child.dropVariants.map((variant) => ({
+                    id: variant.id,
+                    variantCode: variant.variantCode,
+                    label: variant.label,
+                    options: variant.options.map((option) => ({
+                        dimension: option.dimensionCode,
+                        value: option.valueCode,
+                        label: option.valueLabel,
+                        hexCode: option.hexCode,
+                    })),
+                })),
+            })),
         };
+    }
+
+    // ── Group drops (boxes) — docs/products/group-drops.md ──────────────
+
+    /**
+     * Creates a box: a drop of kind GROUP whose contents are other drops.
+     * Same path as `create` (code, prices, gallery, one transaction), plus the
+     * parts. The organization and artist are taken from the parts.
+     */
+    async createGroup(dto: CreateGroupDropDto): Promise<ProductResponse> {
+        const { parts, ...fields } = dto;
+        const owner = await this.checkParts(parts, null);
+        return this.create(
+            { ...fields, organizationId: owner.organizationId, artistId: owner.artistId } as CreateProductDto,
+            {
+                kind: 'GROUP',
+                afterCreate: (tx, created) =>
+                    this.deps.products.writeGroupItems(tx, created.id, parts, new Date()),
+            },
+        );
+    }
+
+    /** `GET /admin/products/:id/parts`. */
+    async listParts(id: string): Promise<GroupPartView[]> {
+        const product = await this.requireGroup(id);
+        return this.toResponse(product).parts;
+    }
+
+    /** `PUT /admin/products/:id/parts`: only while the box is DRAFT or REJECTED. */
+    async replaceParts(id: string, dto: ReplaceGroupPartsDto): Promise<ProductResponse> {
+        const product = await this.requireGroup(id);
+        if (!(GROUP_PARTS_EDITABLE_STATUSES as readonly string[]).includes(product.status)) {
+            throw AppError.conflict(
+                `A box's parts can change only while it is ${GROUP_PARTS_EDITABLE_STATUSES.join(' or ')}; this one is ${product.status}.`,
+                PRODUCTS_ERROR_CODES.GROUP_PARTS_LOCKED,
+                { status: product.status },
+            );
+        }
+        const owner = await this.checkParts(dto.parts, id);
+        const updated = await this.deps.products.replaceGroupItems({
+            groupId: id,
+            parts: dto.parts,
+            organizationId: owner.organizationId,
+            artistId: owner.artistId,
+        });
+        await this.deps.eventBus.publish(PRODUCT_EVENTS.GROUP_PARTS_UPDATED, {
+            productId: id,
+            parts: dto.parts,
+        });
+        return this.toResponse(updated);
+    }
+
+    private async requireGroup(id: string): Promise<ProductWithRelations> {
+        const product = await this.requireById(id);
+        if (product.kind !== 'GROUP') {
+            throw AppError.badRequest('This drop is not a box.', PRODUCTS_ERROR_CODES.NOT_A_GROUP);
+        }
+        return product;
+    }
+
+    /**
+     * The box rules: every part exists, is a live SINGLE drop and is not the box
+     * itself, and all parts share one organization (one order is paid to one
+     * organization). Returns the owner the box inherits: that organization, and
+     * the artist when all parts share one.
+     */
+    private async checkParts(
+        parts: { dropId: string; quantity: number }[],
+        selfId: string | null,
+    ): Promise<{ organizationId: string | null; artistId: string | null }> {
+        const found = await this.deps.products.findPartCandidates(parts.map((p) => p.dropId));
+        const byId = new Map<string, GroupPartCandidate>(found.map((row) => [row.id, row]));
+        const problems: { dropId: string; problem: string }[] = [];
+        for (const part of parts) {
+            const row = byId.get(part.dropId);
+            if (part.dropId === selfId) problems.push({ dropId: part.dropId, problem: 'SELF' });
+            else if (!row) problems.push({ dropId: part.dropId, problem: 'NOT_FOUND' });
+            else if (row.kind === 'GROUP') problems.push({ dropId: part.dropId, problem: 'IS_A_BOX' });
+            else if (!row.isActive || row.archivedAt !== null) problems.push({ dropId: part.dropId, problem: 'ARCHIVED' });
+        }
+        if (problems.length > 0) {
+            throw AppError.badRequest(
+                'Some parts cannot go in a box.',
+                PRODUCTS_ERROR_CODES.GROUP_PART_INVALID,
+                { problems },
+            );
+        }
+        const organizations = new Set(found.map((row) => row.organizationId));
+        if (organizations.size > 1) {
+            throw AppError.badRequest(
+                'All parts of a box must belong to the same organization.',
+                PRODUCTS_ERROR_CODES.GROUP_MIXED_ORGANIZATIONS,
+                { organizationIds: [...organizations] },
+            );
+        }
+        const artists = new Set(found.map((row) => row.artistId));
+        return {
+            organizationId: [...organizations][0] ?? null,
+            artistId: artists.size === 1 ? [...artists][0] ?? null : null,
+        };
+    }
+
+    /** Publish check for a box: it has parts, and each is live with units minted. */
+    private async assertGroupPublishable(product: ProductWithRelations): Promise<void> {
+        const items = product.groupItems ?? [];
+        if (items.length === 0) {
+            throw AppError.badRequest(
+                'This box has no parts. Add them before publishing.',
+                PRODUCTS_ERROR_CODES.PUBLISH_BLOCKED,
+                { field: 'parts' },
+            );
+        }
+        if (product.totalSupply <= 0) {
+            throw AppError.badRequest(
+                'Set how many boxes may be sold (`totalSupply`) before publishing.',
+                PRODUCTS_ERROR_CODES.PUBLISH_BLOCKED,
+                { field: 'totalSupply' },
+            );
+        }
+        const found = await this.deps.products.findPartCandidates(items.map((item) => item.child.id));
+        const blocked = found
+            .filter((row) => !row.isActive || row.archivedAt !== null || row.skuCount === 0)
+            .map((row) => ({ dropId: row.id, name: row.name, problem: row.skuCount === 0 ? 'NO_UNITS' : 'ARCHIVED' }));
+        if (blocked.length > 0) {
+            throw AppError.badRequest(
+                'Every part of a box must be a live drop with units minted.',
+                PRODUCTS_ERROR_CODES.PUBLISH_BLOCKED,
+                { field: 'parts', problems: blocked },
+            );
+        }
     }
 
     /** An active drop type by code, or 404. */

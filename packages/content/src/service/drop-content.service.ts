@@ -78,6 +78,14 @@ export class DropContentService {
         serialNumbers?: number[] | undefined;
     }): Promise<ArtistDropContentView> {
         const drop = await this.requireDrop(input.dropId);
+        if (drop.isGroup) {
+            // A box has no content of its own: its buyer gets each part's content
+            // through the part units. docs/products/group-drops.md.
+            throw AppError.badRequest(
+                'This drop is a box. A box has no content of its own; add content to its parts.',
+                DROP_CONTENT_ERROR_CODES.GROUP_HAS_NO_CONTENT,
+            );
+        }
         const serialNumbers = this.checkSerials(drop, input.tier, input.serialNumbers, true);
 
         if (input.tier === 'REGULAR') {

@@ -6,6 +6,7 @@ import { CART_MAX_ITEMS, ORDERS_ERROR_CODES } from '../constants/orders.constant
 import type { CartDropCard, ICartCatalog } from '../domain/interfaces/cart-catalog.interface';
 import type { AddCartItemDto, CartItemView, CartView } from '../dto/cart.dto';
 import type { CartRepository } from '../repository/cart.repository';
+import { partsKeyOf } from '../domain/checkout-key';
 
 interface CartServiceDeps {
     cart: CartRepository;
@@ -34,7 +35,14 @@ export class CartService {
             items,
             checkoutItems: items
                 .filter((item) => item.product?.isPurchasable)
-                .map((item) => ({ productId: item.productId, variantId: item.variant?.id ?? null, quantity: item.quantity })),
+                .map((item) => ({
+                    productId: item.productId,
+                    variantId: item.variant?.id ?? null,
+                    quantity: item.quantity,
+                    ...(item.parts && item.parts.length > 0
+                        ? { parts: item.parts.map((p) => ({ productId: p.productId, variantId: p.variantId })) }
+                        : {}),
+                })),
             summary: summarise(items),
         };
     }
@@ -73,8 +81,10 @@ export class CartService {
     ): Promise<{ item: CartItemView; created: boolean }> {
         const variantId = dto.variantId ?? null;
         const card = await this.requirePurchasable(dto.productId, variantId, marketId);
+        const parts = await this.checkBoxParts(dto.productId, variantId, dto.parts ?? []);
+        const partsKey = partsKeyOf(parts);
 
-        const existing = await this.deps.cart.findOne(userId, dto.productId, variantId);
+        const existing = await this.deps.cart.findOne(userId, dto.productId, variantId, partsKey);
         if (existing) return { item: this.toView(existing, card), created: false };
 
         if ((await this.deps.cart.count(userId)) >= CART_MAX_ITEMS) {
@@ -91,12 +101,14 @@ export class CartService {
                 productId: dto.productId,
                 variantId,
                 quantity: dto.quantity ?? 1,
+                parts,
+                partsKey,
             });
             return { item: this.toView(row, card), created: true };
         } catch (error) {
             // A double tap: the unique indexes let exactly one insert through.
             if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-                const row = await this.deps.cart.findOne(userId, dto.productId, variantId);
+                const row = await this.deps.cart.findOne(userId, dto.productId, variantId, partsKey);
                 if (row) return { item: this.toView(row, card), created: false };
             }
             throw error;
@@ -140,12 +152,77 @@ export class CartService {
         return card;
     }
 
+    /**
+     * For a box: every part with variants has exactly one of its own picked, and
+     * nothing else is picked. Returns the picks (empty for a drop that is not a
+     * box), so checkout later gets the same choice the buyer made here.
+     */
+    private async checkBoxParts(
+        productId: string,
+        variantId: string | null,
+        picks: { productId: string; variantId: string }[],
+    ): Promise<{ productId: string; variantId: string }[]> {
+        const parts = await this.deps.cart.findBoxParts(productId);
+        if (!parts) {
+            if (picks.length > 0) {
+                throw AppError.badRequest('`parts` is only for a box.', ORDERS_ERROR_CODES.GROUP_PART_INVALID);
+            }
+            return [];
+        }
+        if (variantId) {
+            throw AppError.badRequest(
+                'A box has no variants of its own. Pick each part\'s variant in `parts`.',
+                ORDERS_ERROR_CODES.GROUP_PART_INVALID,
+            );
+        }
+        const chosen: { productId: string; variantId: string }[] = [];
+        for (const pick of picks) {
+            const part = parts.find((p) => p.id === pick.productId);
+            if (!part) {
+                throw AppError.badRequest('That drop is not in this box.', ORDERS_ERROR_CODES.GROUP_PART_INVALID, {
+                    partId: pick.productId,
+                });
+            }
+            if (!part.variants.some((v) => v.id === pick.variantId)) {
+                throw AppError.badRequest(
+                    `That variant does not belong to ${part.name}.`,
+                    ORDERS_ERROR_CODES.VARIANT_NOT_FOUND,
+                    { partId: part.id, variantId: pick.variantId },
+                );
+            }
+            if (!chosen.some((c) => c.productId === pick.productId)) chosen.push(pick);
+        }
+        const missing = parts.filter((p) => p.variants.length > 0 && !chosen.some((c) => c.productId === p.id));
+        if (missing.length > 0) {
+            throw AppError.badRequest(
+                `Pick a variant for ${missing.map((p) => p.name).join(', ')}.`,
+                ORDERS_ERROR_CODES.GROUP_VARIANT_REQUIRED,
+                { partIds: missing.map((p) => p.id) },
+            );
+        }
+        return chosen;
+    }
+
     private toView(row: CartItem, card: CartDropCard | null): CartItemView {
+        const picks = Array.isArray(row.parts)
+            ? (row.parts as { productId: string; variantId: string }[])
+            : [];
         return {
             id: row.id,
             productId: row.productId,
             variant: row.variantId
                 ? { id: row.variantId, label: card?.variants.find((v) => v.id === row.variantId)?.label ?? '' }
+                : null,
+            parts: picks.length > 0
+                ? picks.map((pick) => {
+                    const part = card?.parts?.find((p) => p.dropId === pick.productId);
+                    return {
+                        productId: pick.productId,
+                        name: part?.name ?? '',
+                        variantId: pick.variantId,
+                        label: part?.variants.find((v) => v.id === pick.variantId)?.label ?? '',
+                    };
+                })
                 : null,
             quantity: row.quantity,
             addedAt: row.createdAt.toISOString(),

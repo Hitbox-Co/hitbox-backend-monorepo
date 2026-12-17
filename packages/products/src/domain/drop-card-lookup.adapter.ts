@@ -15,6 +15,8 @@ export interface DropCardWithState extends DropCard {
     unavailableReason: UnavailableReason | null;
     /** Non-archived variants, in display order. Empty for a drop without variants. */
     variants: { id: string; label: string; isActive: boolean }[];
+    /** Box only (else empty): its parts and their active variants, for showing the picked sizes. */
+    parts: { dropId: string; name: string; quantity: number; variants: { id: string; label: string }[] }[];
 }
 
 /**
@@ -48,6 +50,12 @@ export class DropCardLookupAdapter {
                 isPurchasable: reason === null,
                 unavailableReason: reason,
                 variants: row.dropVariants,
+                parts: (row.groupItems ?? []).map((item) => ({
+                    dropId: item.child.id,
+                    name: item.child.name,
+                    quantity: item.quantity,
+                    variants: item.child.dropVariants,
+                })),
             };
         });
     }

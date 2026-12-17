@@ -22,6 +22,9 @@ and availability).
 
 ## What the cart is, and is not
 
+> **Boxes (group drops).** A box is one cart row. `POST /cart` takes `parts: [{ productId, variantId }]`, the size picked for each part that has sizes; the same box with other sizes is another row. Rows carry `parts` (with labels), and `checkoutItems` carries them on to checkout. When the order is paid, the box row is removed. Full rules: [../products/group-drops.md](../products/group-drops.md).
+
+
 - **A list of drops the buyer means to buy.** One row per drop (and variant).
 - **Not a reservation.** Adding to the cart holds no stock. Someone else can buy the
   last unit while it sits in the cart. Stock is only held at checkout, for 15 minutes.

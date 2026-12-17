@@ -128,6 +128,8 @@ export const MAX_SERIALS_PER_TIER = 1000;
 export const DROP_CONTENT_ERROR_CODES = {
     /** No such content on this drop. */
     NOT_FOUND: 'DROP_CONTENT_NOT_FOUND',
+    /** The drop is a box (GROUP): content goes on its parts. */
+    GROUP_HAS_NO_CONTENT: 'DROP_CONTENT_GROUP_HAS_NO_CONTENT',
     /** The drop already has its regular content — edit that one. */
     REGULAR_EXISTS: 'DROP_CONTENT_REGULAR_EXISTS',
     /** The drop already has the maximum number of exclusive tiers. */

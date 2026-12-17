@@ -182,6 +182,9 @@ export class OrderService {
                 id: line.id,
                 position: line.position,
                 product: { id: line.drop.id, name: line.drop.name, code: line.drop.groupCode },
+                group: line.groupDrop && line.groupKey
+                    ? { dropId: line.groupDrop.id, name: line.groupDrop.name, key: line.groupKey, quantity: line.groupQuantity ?? 1 }
+                    : null,
                 quantity: line.quantity,
                 unitPrice: line.unitPrice.toFixed(2),
                 subtotal: line.subtotal.toFixed(2),

@@ -689,6 +689,9 @@ for the operator side.
 
 ## Buying several items in one order
 
+> **Boxes (group drops).** A box is one `items[]` line: `quantity` is the number of boxes, and `parts: [{ productId, variantId }]` picks a size for each part that has sizes. It works even with multi-item checkout off, because one box is one line. The quote returns the box as one line with `parts` (the price split) and tax added up per part. The order holds one line per part. Full rules: [../products/group-drops.md](../products/group-drops.md).
+
+
 > **Off by default.** More than one line, or more than one unit of a line, is accepted only
 > when the server runs with `MULTI_ITEM_CHECKOUT_ENABLED=true`. Until then it is refused with
 > `400 PAYMENTS_MULTI_ITEM_DISABLED`, and a single line of one unit works as always. Design,

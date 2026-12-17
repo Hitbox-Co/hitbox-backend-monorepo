@@ -80,6 +80,8 @@ export interface DropRef {
     totalSupply: number;
     released: boolean;
     archived: boolean;
+    /** A box (GROUP drop): it has no content of its own. Optional for older test doubles. */
+    isGroup?: boolean;
 }
 
 export interface OwnedUnit {
@@ -407,10 +409,11 @@ export class DropContentRepository {
     async findDrop(dropId: string): Promise<DropRef | null> {
         const row = await this.prisma.drop.findUnique({
             where: { id: dropId },
-            select: { id: true, publicCode: true, name: true, totalSupply: true, status: true, archivedAt: true },
+            select: { id: true, publicCode: true, name: true, totalSupply: true, status: true, archivedAt: true, kind: true },
         });
         if (!row) return null;
         return {
+            isGroup: row.kind === 'GROUP',
             id: row.id,
             publicCode: row.publicCode,
             name: row.name,

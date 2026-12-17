@@ -279,6 +279,24 @@ export function createProductsModule(deps: ProductsModuleDeps): ProductsModule {
                 guard.requirePermission(PRODUCT_WRITE_CAPABILITY, { globalOnly: true }),
                 controller.update,
             );
+
+            // Boxes (group drops): HitBox admins only, like every catalog write.
+            // docs/products/group-drops.md
+            router.post(
+                '/groups',
+                guard.requirePermission(PRODUCT_WRITE_CAPABILITY, { globalOnly: true }),
+                controller.createGroup,
+            );
+            router.get(
+                '/:id/parts',
+                guard.requirePermission(PRODUCT_READ_CAPABILITY, { context: dropOrganization }),
+                controller.listParts,
+            );
+            router.put(
+                '/:id/parts',
+                guard.requirePermission(PRODUCT_WRITE_CAPABILITY, { globalOnly: true }),
+                controller.replaceParts,
+            );
             router.delete(
                 '/:id',
                 guard.requirePermission(PRODUCT_WRITE_CAPABILITY, { globalOnly: true }),

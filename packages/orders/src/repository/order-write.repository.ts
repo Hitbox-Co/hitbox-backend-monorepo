@@ -3,8 +3,9 @@ import { Prisma } from '@hitbox/database';
 import type { PrismaClient } from '@hitbox/database';
 import { AppError } from '@hitbox/shared';
 import { BASKET_ERROR_CODES, ORDERS_ERROR_CODES } from '../constants/orders.constant';
-import { basketKey, normaliseBasket } from '../domain/checkout-key';
-import type { BasketLine } from '../domain/checkout-key';
+import { basketKey, normaliseBasket, partsKeyOf } from '../domain/checkout-key';
+import type { BasketLine, BasketPartChoice } from '../domain/checkout-key';
+import { splitGroupPrice } from '../domain/group-price';
 import type { IDiscountPricing, DiscountQuote } from '../domain/interfaces/discount-pricing.interface';
 import type { ILineTaxQuoter, LineTaxSnapshot } from '../domain/interfaces/line-tax.interface';
 import { chooseMarket } from '../domain/market-resolution';
@@ -49,6 +50,22 @@ interface PurchasableProduct {
     artistId: string | null;
     releaseStart: Date | null;
     releaseEnd: Date | null;
+    /** GROUP: a box of other drops, sold as one line per part. docs/products/group-drops.md. */
+    kind: 'SINGLE' | 'GROUP';
+    /** For a box: how many boxes may be sold. */
+    totalSupply: number;
+}
+
+/** One part of a box, as checkout needs it. */
+interface GroupPartRow {
+    quantity: number;
+    child: {
+        id: string;
+        name: string;
+        isActive: boolean;
+        archivedAt: Date | null;
+        dropVariants: { id: string }[];
+    };
 }
 
 /** What the market fallback may look at when no marketId was sent. */
@@ -101,6 +118,8 @@ export interface PlacedLine {
     /** One held unit per quantity. */
     skuIds: string[];
     reservationIds: string[];
+    /** Set when the line is one part of a box. */
+    group?: { dropId: string; key: string; quantity: number } | null;
 }
 
 export interface PlaceOrderResult {
@@ -144,6 +163,11 @@ export interface QuoteSaleResult {
     availableUnits: number;
     /** What shipping costs for `quantity` units of this line (tax included), `0.00` if no rate applies. */
     shippingAmount: Prisma.Decimal;
+    /**
+     * Box only: how the box price splits across its parts for `quantity` boxes,
+     * exactly as checkout will freeze it. Tax is worked out per part from this.
+     */
+    parts?: { productId: string; variantId: string | null; quantity: number; subtotal: Prisma.Decimal }[] | null;
 }
 
 /** Why a drop cannot be bought right now, or null when its window is open. */
@@ -202,6 +226,104 @@ function availableSkuWhere(
             },
         },
     };
+}
+
+/** The price row a line is charged from. */
+type CurrentPrice = Awaited<ReturnType<OrderWriteRepository['findCurrentPrice']>>;
+
+/**
+ * One line to be written. For a box this is one of its parts: `line` names the
+ * part drop, `target` is the box (shipping and discounts look at it) and
+ * `group` ties the part lines of one box entry together.
+ */
+interface PricedEntry {
+    line: BasketLine;
+    position: number;
+    price: CurrentPrice;
+    unitPrice: Prisma.Decimal;
+    subtotal: Prisma.Decimal;
+    lineTotal: Prisma.Decimal;
+    target: PurchasableProduct;
+    group: {
+        dropId: string;
+        name: string;
+        key: string;
+        /** Number of boxes. */
+        quantity: number;
+        boxPrice: Prisma.Decimal;
+        /** The box's first part line: it carries the box's shipping. */
+        first: boolean;
+    } | null;
+}
+
+/** One part of a box, priced: what its order line will say. */
+interface SplitPart {
+    productId: string;
+    variantId: string | null;
+    /** Units for all the boxes on the line. */
+    quantity: number;
+    unitPrice: Prisma.Decimal;
+    subtotal: Prisma.Decimal;
+    costOfGoods: Prisma.Decimal | null;
+}
+
+/**
+ * Checks a box line's part choices against the box, in place: every part is a
+ * live drop, a part with variants has one picked (and only from its own), and
+ * nothing is picked for a drop that is not in the box. docs/products/group-drops.md.
+ */
+function resolvePartChoices(box: PurchasableProduct, parts: GroupPartRow[], line: BasketLine): void {
+    if (line.variantId) {
+        throw AppError.badRequest(
+            'A box has no variants of its own. Pick each part\'s variant in `parts`.',
+            ORDERS_ERROR_CODES.GROUP_PART_INVALID,
+            { productId: box.id },
+        );
+    }
+    if (parts.length === 0) {
+        throw AppError.badRequest('This box has nothing in it yet.', ORDERS_ERROR_CODES.NOT_PURCHASABLE, {
+            productId: box.id,
+        });
+    }
+    const inBox = new Set(parts.map((p) => p.child.id));
+    const stray = (line.parts ?? []).filter((choice) => !inBox.has(choice.productId));
+    if (stray.length > 0) {
+        throw AppError.badRequest(
+            'Some `parts` are not in this box.',
+            ORDERS_ERROR_CODES.GROUP_PART_INVALID,
+            { productId: box.id, notInBox: stray.map((s) => s.productId) },
+        );
+    }
+    for (const part of parts) {
+        if (!part.child.isActive || part.child.archivedAt !== null) {
+            throw AppError.badRequest(
+                `${part.child.name} in this box is no longer available.`,
+                ORDERS_ERROR_CODES.NOT_PURCHASABLE,
+                { productId: box.id, partId: part.child.id },
+            );
+        }
+        const choice = line.parts?.find((c) => c.productId === part.child.id)?.variantId ?? null;
+        const variants = part.child.dropVariants.map((v) => v.id);
+        if (variants.length > 0 && !choice) {
+            throw AppError.badRequest(
+                `Pick a variant for ${part.child.name}.`,
+                ORDERS_ERROR_CODES.GROUP_VARIANT_REQUIRED,
+                { productId: box.id, partId: part.child.id, variantIds: variants },
+            );
+        }
+        if (choice && !variants.includes(choice)) {
+            throw AppError.badRequest(
+                `That variant does not belong to ${part.child.name}.`,
+                ORDERS_ERROR_CODES.VARIANT_NOT_FOUND,
+                { productId: box.id, partId: part.child.id, variantId: choice },
+            );
+        }
+    }
+}
+
+/** The variant picked for a part, or null. */
+function choiceFor(choices: readonly BasketPartChoice[], partId: string): string | null {
+    return choices.find((c) => c.productId === partId)?.variantId ?? null;
 }
 
 /** Collaborators that live in other modules, injected at bootstrap. All optional. */
@@ -279,9 +401,12 @@ export class OrderWriteRepository {
         marketId: string | null;
         /** How many units the buyer wants; the quote says whether that many are free. Default 1. */
         quantity?: number;
+        /** Box only: the variant picked for each part. */
+        parts?: BasketPartChoice[] | null;
         now: Date;
     } & MarketHints): Promise<QuoteSaleResult> {
         const product = await this.loadSellableProduct(params.productId);
+        if (product.kind === 'GROUP') return this.quoteBox(params, product);
         const price = await this.findCurrentPrice(params);
 
         const base = {
@@ -335,6 +460,8 @@ export class OrderWriteRepository {
                 artistId: true,
                 releaseStart: true,
                 releaseEnd: true,
+                kind: true,
+                totalSupply: true,
             },
         })) as PurchasableProduct | null;
 
@@ -526,6 +653,208 @@ export class OrderWriteRepository {
         );
     }
 
+    // ── Boxes (group drops) — docs/products/group-drops.md ─────────────────
+
+    /** A box's parts, in order, with each part's active variants. */
+    private async loadGroupParts(groupId: string): Promise<GroupPartRow[]> {
+        return this.prisma.dropGroupItem.findMany({
+            where: { groupId },
+            orderBy: { position: 'asc' },
+            select: {
+                quantity: true,
+                child: {
+                    select: {
+                        id: true,
+                        name: true,
+                        isActive: true,
+                        archivedAt: true,
+                        dropVariants: { where: { archivedAt: null, isActive: true }, select: { id: true } },
+                    },
+                },
+            },
+        });
+    }
+
+    /**
+     * Splits `boxes` boxes into one priced line per part. The box price is shared
+     * across the parts by their own prices in the same market (see
+     * domain/group-price.ts); a part with no price there still gets a share.
+     */
+    private async splitBox(input: {
+        box: PurchasableProduct;
+        boxPrice: Prisma.Decimal;
+        boxes: number;
+        parts: GroupPartRow[];
+        choices: readonly BasketPartChoice[];
+        priceOf: (productId: string, variantId: string | null) => Promise<CurrentPrice>;
+    }): Promise<SplitPart[]> {
+        const own = await Promise.all(
+            input.parts.map((part) =>
+                input.priceOf(part.child.id, choiceFor(input.choices, part.child.id)).catch(() => null),
+            ),
+        );
+        const shares = splitGroupPrice(
+            toMinorUnits(input.boxPrice),
+            input.parts.map((part, i) => ({
+                quantity: part.quantity,
+                unitMinor: own[i]?.amount ? toMinorUnits(own[i]!.amount!) : null,
+            })),
+        );
+        return input.parts.map((part, i) => {
+            const quantity = part.quantity * input.boxes;
+            const subtotal = fromMinorUnits(shares[i]!.shareMinor * input.boxes);
+            return {
+                productId: part.child.id,
+                variantId: choiceFor(input.choices, part.child.id),
+                quantity,
+                // Exact when the share divides by the part's units; otherwise rounded,
+                // and the subtotal (what is charged) stays exact.
+                unitPrice: fromMinorUnits(shares[i]!.shareMinor).dividedBy(part.quantity).toDecimalPlaces(2),
+                subtotal,
+                costOfGoods: own[i]?.costOfGoods ?? null,
+            };
+        });
+    }
+
+    /**
+     * Boxes of this box drop taken right now: paid orders that are not cancelled
+     * or refunded, and unpaid orders that still hold units. Part lines of one box
+     * entry share a `groupKey`, so each entry counts once.
+     */
+    private async boxesTaken(
+        db: Prisma.TransactionClient | PrismaClient,
+        groupId: string,
+        now: Date,
+    ): Promise<number> {
+        const [row] = await db.$queryRaw<{ boxes: bigint | number | null }[]>(Prisma.sql`
+            SELECT COALESCE(SUM(g.qty), 0) AS boxes FROM (
+                SELECT DISTINCT ol."groupKey", ol."groupQuantity" AS qty
+                FROM "OrderLine" ol
+                JOIN "Order" o ON o."id" = ol."orderId"
+                WHERE ol."groupDropId" = ${groupId}::uuid
+                  AND (o."status" IN ('PAID', 'PROCESSING', 'SHIPPED', 'DELIVERED')
+                       OR (o."status" = 'PENDING_PAYMENT' AND EXISTS (
+                           SELECT 1 FROM "InventoryReservation" r
+                           WHERE r."orderId" = o."id" AND r."status" = 'HELD'
+                             AND r."expiresAt" > ${now.toISOString()}::timestamp)))
+            ) g
+        `);
+        return Number(row?.boxes ?? 0);
+    }
+
+    /**
+     * The box cap, inside the checkout transaction. The box's own row is locked
+     * first, so two checkouts of the same box are counted one after the other
+     * and cannot both take the last box.
+     */
+    private async assertBoxesLeft(
+        tx: Prisma.TransactionClient,
+        basket: BasketLine[],
+        products: Map<string, PurchasableProduct>,
+        now: Date,
+    ): Promise<void> {
+        const wanted = new Map<string, number>();
+        for (const line of basket) {
+            if (products.get(line.productId)?.kind !== 'GROUP') continue;
+            wanted.set(line.productId, (wanted.get(line.productId) ?? 0) + line.quantity);
+        }
+        for (const groupId of [...wanted.keys()].sort()) {
+            await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Drop" WHERE "id" = ${groupId}::uuid FOR UPDATE`);
+            const box = products.get(groupId)!;
+            const taken = await this.boxesTaken(tx, groupId, now);
+            const asked = wanted.get(groupId)!;
+            if (taken + asked > box.totalSupply) {
+                const left = Math.max(box.totalSupply - taken, 0);
+                throw AppError.conflict(
+                    left === 0
+                        ? 'Every box is sold or being bought right now.'
+                        : `Only ${left} of the ${asked} boxes you asked for are available.`,
+                    ORDERS_ERROR_CODES.OUT_OF_STOCK,
+                    { productId: groupId, requested: asked, available: left },
+                );
+            }
+        }
+    }
+
+    /**
+     * The quote for a box: its price, the boxes that can be bought now (the box
+     * cap and every part's free units), the box's shipping, and the price split.
+     */
+    private async quoteBox(
+        params: {
+            productId: string;
+            marketId: string | null;
+            quantity?: number;
+            parts?: BasketPartChoice[] | null;
+            now: Date;
+        } & MarketHints,
+        product: PurchasableProduct,
+    ): Promise<QuoteSaleResult> {
+        const price = await this.findCurrentPrice({ ...params, variantId: null });
+        const boxes = Math.max(params.quantity ?? 1, 1);
+        const parts = await this.loadGroupParts(product.id);
+        const choices = params.parts ?? [];
+        const split = await this.splitBox({
+            box: product,
+            boxPrice: price.amount ?? new Prisma.Decimal(0),
+            boxes,
+            parts,
+            choices,
+            priceOf: (productId, variantId) =>
+                this.findCurrentPrice({ ...params, productId, variantId, marketId: price.marketId }),
+        });
+        const shippingContext = await this.loadShippingContext(product.organizationId, price.marketId);
+        const shippingAmount = shippingForLine(
+            resolveShippingRate(shippingContext.rates, {
+                productId: product.id,
+                category: product.category,
+                warehouseId: shippingContext.warehouseId,
+            }),
+            boxes,
+        );
+        const base = {
+            productId: product.id,
+            variantId: null,
+            marketId: price.marketId,
+            currency: price.market.currency as string,
+            unitPrice: price.amount ?? new Prisma.Decimal(0),
+            shippingAmount,
+            parts: split.map((p) => ({
+                productId: p.productId,
+                variantId: p.variantId,
+                quantity: p.quantity,
+                subtotal: p.subtotal,
+            })),
+        };
+        const closed = saleWindowProblem(product, params.now);
+        const unusable = parts.some((p) => !p.child.isActive || p.child.archivedAt !== null);
+        if (closed || unusable || parts.length === 0) {
+            return {
+                ...base,
+                availability: 'NOT_ON_SALE',
+                unavailableReason: closed?.reason ?? 'NOT_PUBLISHED',
+                availableUnits: 0,
+            };
+        }
+        // Boxes left under the cap, then as many as every part's free units allow.
+        let available = Math.max(product.totalSupply - (await this.boxesTaken(this.prisma, product.id, params.now)), 0);
+        for (const part of parts) {
+            if (available === 0) break;
+            const free = await this.prisma.sku.count({
+                where: availableSkuWhere(
+                    { productId: part.child.id, variantId: choiceFor(choices, part.child.id) },
+                    params.now,
+                ),
+                take: boxes * part.quantity,
+            });
+            available = Math.min(available, Math.floor(free / part.quantity));
+        }
+        available = Math.min(available, boxes);
+        return available >= boxes
+            ? { ...base, availability: 'IN_STOCK', unavailableReason: null, availableUnits: available }
+            : { ...base, availability: 'SOLD_OUT', unavailableReason: 'SOLD_OUT', availableUnits: available };
+    }
+
     /**
      * Creates one order for a basket and holds every unit it needs, atomically.
      *
@@ -578,33 +907,80 @@ export class OrderWriteRepository {
         }
         const organizationId = [...organizationIds][0] ?? null;
 
-        // One market for the whole basket, then each line priced in it.
+        // A box line names the box; check the part choices before anything is priced.
+        const boxParts = new Map<string, GroupPartRow[]>();
+        for (const line of basket) {
+            const product = products.get(line.productId)!;
+            if (product.kind !== 'GROUP') {
+                if (line.parts && line.parts.length > 0) {
+                    throw AppError.badRequest(
+                        '`parts` is only for a box.',
+                        ORDERS_ERROR_CODES.GROUP_PART_INVALID,
+                        { productId: line.productId },
+                    );
+                }
+                continue;
+            }
+            if (!boxParts.has(product.id)) boxParts.set(product.id, await this.loadGroupParts(product.id));
+            resolvePartChoices(product, boxParts.get(product.id)!, line);
+        }
+
+        // One market for the whole basket (a box is priced by its own price), then
+        // each line priced in it. A box becomes one entry per part.
         const marketId = params.marketId ?? (await this.resolveSharedMarketId(basket, params));
-        const priced = await Promise.all(
-            basket.map(async (line, index) => {
-                const price = await this.findCurrentPrice({
-                    productId: line.productId,
-                    variantId: line.variantId,
-                    marketId,
-                    now: params.now,
-                    buyerId: params.buyerId,
-                    shippingAddressId: params.shippingAddressId,
-                    billingAddressId: params.billingAddressId,
-                });
+        const priceOf = (productId: string, variantId: string | null) =>
+            this.findCurrentPrice({
+                productId,
+                variantId,
+                marketId,
+                now: params.now,
+                buyerId: params.buyerId,
+                shippingAddressId: params.shippingAddressId,
+                billingAddressId: params.billingAddressId,
+            });
+        const priced: PricedEntry[] = [];
+        for (const line of basket) {
+            const product = products.get(line.productId)!;
+            const price = await priceOf(line.productId, line.variantId);
+            if (product.kind !== 'GROUP') {
                 const unitPrice = price.amount ?? new Prisma.Decimal(0);
                 const subtotal = unitPrice.times(line.quantity);
-                return {
-                    line,
-                    position: index + 1,
-                    price,
-                    unitPrice,
-                    subtotal,
-                    // Shipping, tax and discount snapshots arrive with phase 2; until then a
-                    // line total is its tax-inclusive subtotal.
-                    lineTotal: subtotal,
-                };
-            }),
-        );
+                priced.push({
+                    line, position: priced.length + 1, price, unitPrice, subtotal, lineTotal: subtotal,
+                    target: product, group: null,
+                });
+                continue;
+            }
+            const groupKey = randomUUID();
+            const split = await this.splitBox({
+                box: product,
+                boxPrice: price.amount ?? new Prisma.Decimal(0),
+                boxes: line.quantity,
+                parts: boxParts.get(product.id)!,
+                choices: line.parts ?? [],
+                priceOf,
+            });
+            for (const [index, part] of split.entries()) {
+                priced.push({
+                    line: { productId: part.productId, variantId: part.variantId, quantity: part.quantity },
+                    position: priced.length + 1,
+                    // The box's price row decides market and currency; cost of goods is the part's own.
+                    price: { ...price, costOfGoods: part.costOfGoods },
+                    unitPrice: part.unitPrice,
+                    subtotal: part.subtotal,
+                    lineTotal: part.subtotal,
+                    target: product,
+                    group: {
+                        dropId: product.id,
+                        name: product.name,
+                        key: groupKey,
+                        quantity: line.quantity,
+                        boxPrice: price.amount ?? new Prisma.Decimal(0),
+                        first: index === 0,
+                    },
+                });
+            }
+        }
         const currency = priced[0]!.price.market.currency;
 
         // Tax and shipping are worked out NOW, per line, and frozen onto the line.
@@ -632,12 +1008,16 @@ export class OrderWriteRepository {
 
         const preFinals = priced.map((p, index) => {
             const tax = taxes[index] ?? null;
-            const rate = resolveShippingRate(shippingContext.rates, {
-                productId: p.line.productId,
-                category: products.get(p.line.productId)?.category ?? null,
-                warehouseId: shippingContext.warehouseId,
-            });
-            const shippingAmount = shippingForLine(rate, p.line.quantity);
+            // A box ships as one parcel: its rate is the box's own, charged on its
+            // first part line for the number of boxes. Its other part lines ship free.
+            const rate = p.group && !p.group.first
+                ? null
+                : resolveShippingRate(shippingContext.rates, {
+                    productId: p.target.id,
+                    category: p.target.category,
+                    warehouseId: shippingContext.warehouseId,
+                });
+            const shippingAmount = shippingForLine(rate, p.group ? p.group.quantity : p.line.quantity);
             return {
                 ...p,
                 lineId: randomUUID(),
@@ -658,12 +1038,13 @@ export class OrderWriteRepository {
                 currency,
                 couponCode: params.couponCode ?? null,
                 now: params.now,
+                // A box's part lines are matched as the box, so an offer on the box applies.
                 lines: preFinals.map((p) => ({
                     lineId: p.lineId,
-                    productId: p.line.productId,
-                    collectionId: products.get(p.line.productId)?.collectionId ?? null,
-                    artistId: products.get(p.line.productId)?.artistId ?? null,
-                    category: products.get(p.line.productId)?.category ?? null,
+                    productId: p.target.id,
+                    collectionId: p.target.collectionId,
+                    artistId: p.target.artistId,
+                    category: p.target.category,
                     quantity: p.line.quantity,
                     unitMinor: toMinorUnits(p.unitPrice),
                     subtotalMinor: toMinorUnits(p.subtotal),
@@ -703,12 +1084,14 @@ export class OrderWriteRepository {
                 'DISCOUNT_COVERS_TOTAL',
             );
         }
-        const totalUnits = basket.reduce((sum, l) => sum + l.quantity, 0);
+        // Units, not basket lines: a box counts every unit of every part.
+        const totalUnits = priced.reduce((sum, p) => sum + p.line.quantity, 0);
         const expiresAt = new Date(params.now.getTime() + params.holdSeconds * 1000);
         const nowSql = params.now.toISOString();
 
         try {
             return await this.prisma.$transaction(async (tx) => {
+                await this.assertBoxesLeft(tx, basket, products, params.now);
                 const orderId = randomUUID();
                 const first = finals[0]!;
                 await tx.order.create({
@@ -778,7 +1161,19 @@ export class OrderWriteRepository {
                                     ? { taxType: p.tax.taxType, configurationId: p.tax.configurationId }
                                     : null,
                                 shipping: p.rate ? shippingSnapshotOf(p.rate, shippingContext.warehouseId) : null,
+                                group: p.group
+                                    ? {
+                                        dropId: p.group.dropId,
+                                        name: p.group.name,
+                                        boxPrice: p.group.boxPrice.toFixed(2),
+                                        boxes: p.group.quantity,
+                                        share: p.subtotal.toFixed(2),
+                                    }
+                                    : null,
                             } as unknown as Prisma.InputJsonValue,
+                            groupDropId: p.group?.dropId ?? null,
+                            groupKey: p.group?.key ?? null,
+                            groupQuantity: p.group?.quantity ?? null,
                             createdAt: params.now,
                         },
                     });
@@ -850,6 +1245,7 @@ export class OrderWriteRepository {
                         costOfGoods: p.price.costOfGoods,
                         skuIds: units.map((u) => u.id),
                         reservationIds,
+                        group: p.group ? { dropId: p.group.dropId, key: p.group.key, quantity: p.group.quantity } : null,
                     });
                 }
 
@@ -953,7 +1349,9 @@ export class OrderWriteRepository {
                             buyerId: true,
                             productId: true,
                             variantId: true,
-                            lines: { select: { id: true, productId: true, variantId: true } },
+                            lines: {
+                                select: { id: true, productId: true, variantId: true, groupDropId: true, groupKey: true },
+                            },
                         },
                     });
                     if (!order) return false;
@@ -1031,10 +1429,24 @@ export class OrderWriteRepository {
                     // Same transaction, so a paid item is never still "in the cart".
                     const lines = order.lines.length > 0
                         ? order.lines
-                        : [{ id: '', productId: order.productId, variantId: order.variantId }];
+                        : [{ id: '', productId: order.productId, variantId: order.variantId, groupDropId: null, groupKey: null }];
                     for (const line of lines) {
+                        if (line.groupDropId) continue;
                         await tx.cartItem.deleteMany({
                             where: { userId: order.buyerId, productId: line.productId, variantId: line.variantId },
+                        });
+                    }
+                    // A box is one cart row: the box with the sizes that were bought.
+                    const boxes = new Map<string, { dropId: string; parts: BasketPartChoice[] }>();
+                    for (const line of lines) {
+                        if (!line.groupDropId || !line.groupKey) continue;
+                        const box = boxes.get(line.groupKey) ?? { dropId: line.groupDropId, parts: [] };
+                        if (line.variantId) box.parts.push({ productId: line.productId, variantId: line.variantId });
+                        boxes.set(line.groupKey, box);
+                    }
+                    for (const box of boxes.values()) {
+                        await tx.cartItem.deleteMany({
+                            where: { userId: order.buyerId, productId: box.dropId, partsKey: partsKeyOf(box.parts) },
                         });
                     }
                     await recordStatusChange(tx, {

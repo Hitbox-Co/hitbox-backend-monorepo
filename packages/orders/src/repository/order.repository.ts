@@ -96,6 +96,9 @@ const detailSelect = {
             id: true, position: true, quantity: true, unitPrice: true, subtotal: true, taxRate: true,
             taxAmount: true, shippingAmount: true, discountAmount: true, lineTotal: true, refundedAmount: true,
             drop: { select: { id: true, name: true, groupCode: true } },
+            groupKey: true,
+            groupQuantity: true,
+            groupDrop: { select: { id: true, name: true } },
         },
     },
     refundRequests: {

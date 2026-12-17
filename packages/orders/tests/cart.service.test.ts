@@ -20,6 +20,7 @@ function build(opts: { cards?: unknown[]; rows?: unknown[]; existing?: unknown; 
         list: jest.fn(async () => opts.rows ?? []),
         count: jest.fn(async () => opts.count ?? 0),
         findOne: jest.fn(async () => opts.existing ?? null),
+        findBoxParts: jest.fn(async () => null),
         create: jest.fn(async (input: { productId: string; variantId: string | null }) => row(input.productId, input)),
         deleteById: jest.fn(async () => 1),
         clear: jest.fn(async () => 3),
@@ -106,6 +107,7 @@ describe('cart prices follow ?marketId=', () => {
         const catalog = { findCards: jest.fn(async () => [card('p1')]) };
         const cart = {
             list: jest.fn(async () => [row('p1')]), count: jest.fn(async () => 0), findOne: jest.fn(async () => null),
+            findBoxParts: jest.fn(async () => null),
             create: jest.fn(async (i: { productId: string; variantId: string | null }) => row(i.productId, i)),
         };
         const service = new CartService({ cart: cart as never, catalog: catalog as never, logger: silentLogger });

@@ -153,6 +153,13 @@ model OrderLine {
   /// shipping rule (rate id, provider, per-unit or flat, unit amount). Later changes
   /// to a price, tax rule or shipping rate never touch it.
   snapshot       Json?
+  /// Set when the line is one part of a box (a GROUP drop): the box, a key
+  /// shared by every part line of that box entry, and how many boxes it is.
+  /// `productId` is then the part drop. docs/products/group-drops.md.
+  groupDropId    String?      @db.Uuid
+  groupDrop      Drop?        @relation("OrderLineGroup", fields: [groupDropId], references: [id])
+  groupKey       String?      @db.Uuid
+  groupQuantity  Int?
   createdAt      DateTime
 
   reservations   InventoryReservation[]
@@ -162,6 +169,7 @@ model OrderLine {
 
   @@unique([orderId, position])
   @@index([productId])
+  @@index([groupDropId])
 }
 
 /// A place orders ship from. A shipping rate and an order line can name one; an
@@ -447,9 +455,13 @@ model CartItem {
   variant    DropVariant? @relation(fields: [variantId], references: [id])
   /// How many units the buyer wants. Each unit is a distinct serialized piece.
   quantity   Int          @default(1)
+  /// For a box: the variant picked for each part, `[{ productId, variantId }]`.
+  parts      Json?
+  /// Canonical form of `parts` ("" when none), so one box in two sizes is two rows.
+  partsKey   String       @default("")
   createdAt  DateTime
   updatedAt  DateTime
 
-  @@unique([userId, productId, variantId])
+  @@unique([userId, productId, variantId, partsKey])
   @@index([userId, createdAt])
 }

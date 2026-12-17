@@ -483,6 +483,12 @@ export class SkuRepository {
     }
 
     /** Units already minted for a drop, counted inside the caller's transaction. */
+    /** True when the drop is a box (kind GROUP), read in `tx`. */
+    async isGroupWithin(tx: Prisma.TransactionClient | PrismaClient, productId: string): Promise<boolean> {
+        const drop = await tx.drop.findUnique({ where: { id: productId }, select: { kind: true } });
+        return drop?.kind === 'GROUP';
+    }
+
     countForProduct(tx: Prisma.TransactionClient | PrismaClient, productId: string): Promise<number> {
         return tx.sku.count({ where: { productId } });
     }

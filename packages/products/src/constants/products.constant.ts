@@ -69,6 +69,18 @@ export const PRODUCTS_ERROR_CODES = {
     VARIANT_INACTIVE: 'PRODUCTS_VARIANT_INACTIVE',
     /** Generation would produce more than VARIANT_GENERATE_MAX combinations. */
     VARIANT_GENERATE_TOO_LARGE: 'PRODUCTS_VARIANT_GENERATE_TOO_LARGE',
+
+    // ── Group drops / boxes (docs/products/group-drops.md) ─────────────────
+    /** A part is missing, archived, a box itself, the box, or listed twice; `details.problems` says which. */
+    GROUP_PART_INVALID: 'PRODUCTS_GROUP_PART_INVALID',
+    /** The box's parts can change only while it is DRAFT or REJECTED. */
+    GROUP_PARTS_LOCKED: 'PRODUCTS_GROUP_PARTS_LOCKED',
+    /** The parts belong to different organizations; one order goes to one organization. */
+    GROUP_MIXED_ORGANIZATIONS: 'PRODUCTS_GROUP_MIXED_ORGANIZATIONS',
+    /** A box-only action on a drop that is not a box. */
+    NOT_A_GROUP: 'PRODUCTS_NOT_A_GROUP',
+    /** Units, variants, a drop type or an owner set directly on a box: a box has none of its own. */
+    NOT_FOR_GROUP: 'PRODUCTS_NOT_FOR_GROUP',
 } as const;
 
 /**
@@ -114,7 +126,16 @@ export const PRODUCT_EVENTS = {
     VARIANT_ARCHIVED: 'products.variant.archived',
     DROP_TYPE_CREATED: 'products.drop-type.created',
     DROP_TYPE_UPDATED: 'products.drop-type.updated',
+    /** A box's parts were replaced. Payload: productId, parts. */
+    GROUP_PARTS_UPDATED: 'products.group.parts-updated',
 } as const;
+
+/** Limits on a box (group drop): parts per box, units of one part per box, and units in total. */
+export const GROUP_MAX_PARTS = 10;
+export const GROUP_PART_MAX_QUANTITY = 5;
+export const GROUP_MIN_UNITS = 2;
+/** Box statuses in which its parts may change: the same gate as variants. */
+export const GROUP_PARTS_EDITABLE_STATUSES = ['DRAFT', 'REJECTED'] as const;
 
 /**
  * Most combinations one `variants/generate` call may produce, counted BEFORE

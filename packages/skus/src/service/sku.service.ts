@@ -315,6 +315,15 @@ export class SkuService {
             actorId?: string | null | undefined;
         },
     ): Promise<MintOutcome> {
+        // A box (group drop) has no units of its own: each box sold takes units
+        // from its parts. docs/products/group-drops.md. Optional call: test
+        // doubles written before boxes existed do not have it.
+        if (await this.deps.skus.isGroupWithin?.(tx, spec.productId)) {
+            throw AppError.badRequest(
+                'This drop is a box. A box has no units of its own; mint units on its parts instead.',
+                SKUS_ERROR_CODES.GROUP_HAS_NO_UNITS,
+            );
+        }
         const existing = await this.deps.skus.countForProduct(tx, spec.productId);
 
         // `totalSupply: 0` means "not declared yet", not "an edition of none" —

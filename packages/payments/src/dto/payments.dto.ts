@@ -36,6 +36,15 @@ const basketLineSchema = z.object({
      * three distinct numbered items, reserved together or not at all.
      */
     quantity: z.coerce.number().int().min(1).max(ORDER_LINE_MAX_QUANTITY).default(1),
+    /**
+     * Box (group drop) only: the variant picked for each part that has
+     * variants, e.g. the T-shirt's size. `quantity` is then the number of boxes.
+     * docs/products/group-drops.md.
+     */
+    parts: z
+        .array(z.object({ productId: uuid, variantId: uuid }).strict())
+        .max(10)
+        .optional(),
 });
 
 /**
@@ -57,13 +66,28 @@ const BASKET_MESSAGE = 'Send either `items` (one or more lines) or a single `pro
 
 /** The lines of a validated checkout/quote body, whichever shape it came in. */
 export function basketLinesOf(dto: {
-    items?: { productId: string; variantId?: string | undefined; quantity: number }[] | undefined;
+    items?: {
+        productId: string;
+        variantId?: string | undefined;
+        quantity: number;
+        parts?: { productId: string; variantId: string }[] | undefined;
+    }[] | undefined;
     productId?: string | undefined;
     variantId?: string | undefined;
     quantity?: number | undefined;
-}): { productId: string; variantId: string | null; quantity: number }[] {
+}): {
+    productId: string;
+    variantId: string | null;
+    quantity: number;
+    parts?: { productId: string; variantId: string }[];
+}[] {
     if (dto.items) {
-        return dto.items.map((l) => ({ productId: l.productId, variantId: l.variantId ?? null, quantity: l.quantity }));
+        return dto.items.map((l) => ({
+            productId: l.productId,
+            variantId: l.variantId ?? null,
+            quantity: l.quantity,
+            ...(l.parts && l.parts.length > 0 ? { parts: l.parts } : {}),
+        }));
     }
     return [{ productId: dto.productId as string, variantId: dto.variantId ?? null, quantity: dto.quantity ?? 1 }];
 }
@@ -123,6 +147,11 @@ export interface CheckoutQuoteLineView {
     lineTotal: string;
     availability: 'IN_STOCK' | 'SOLD_OUT' | 'NOT_ON_SALE';
     unavailableReason: 'NOT_PUBLISHED' | 'NOT_OPEN_YET' | 'CLOSED' | 'SOLD_OUT' | null;
+    /**
+     * Box only (null otherwise): how the box price splits across its parts, as the
+     * order will freeze it. Tax on a box is the sum of each part's own tax.
+     */
+    parts: { productId: string; variantId: string | null; quantity: number; subtotal: string }[] | null;
 }
 
 /**

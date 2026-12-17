@@ -22,6 +22,9 @@ payments module: see [payments-api.md](payments-api.md).
 
 ## Purchase flow
 
+> **Boxes (group drops).** A box bought shows up as one line per part. Each line's `group: { dropId, name, key, quantity }` names the box, and lines with the same `group.key` are drawn as one box row with the parts beneath. `group` is null for a normal drop. Full rules: [../products/group-drops.md](../products/group-drops.md).
+
+
 From the **Buy Now** button to the receipt. Each step names the file that
 documents it.
 

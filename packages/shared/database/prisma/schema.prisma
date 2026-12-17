@@ -2169,6 +2169,13 @@ model OrderLine {
   /// shipping rule (rate id, provider, per-unit or flat, unit amount). Later changes
   /// to a price, tax rule or shipping rate never touch it.
   snapshot       Json?
+  /// Set when the line is one part of a box (a GROUP drop): the box, a key
+  /// shared by every part line of that box entry, and how many boxes it is.
+  /// `productId` is then the part drop. docs/products/group-drops.md.
+  groupDropId    String?      @db.Uuid
+  groupDrop      Drop?        @relation("OrderLineGroup", fields: [groupDropId], references: [id])
+  groupKey       String?      @db.Uuid
+  groupQuantity  Int?
   createdAt      DateTime
 
   reservations   InventoryReservation[]
@@ -2178,6 +2185,7 @@ model OrderLine {
 
   @@unique([orderId, position])
   @@index([productId])
+  @@index([groupDropId])
 }
 
 /// A place orders ship from. A shipping rate and an order line can name one; an
@@ -2463,10 +2471,14 @@ model CartItem {
   variant    DropVariant? @relation(fields: [variantId], references: [id])
   /// How many units the buyer wants. Each unit is a distinct serialized piece.
   quantity   Int          @default(1)
+  /// For a box: the variant picked for each part, `[{ productId, variantId }]`.
+  parts      Json?
+  /// Canonical form of `parts` ("" when none), so one box in two sizes is two rows.
+  partsKey   String       @default("")
   createdAt  DateTime
   updatedAt  DateTime
 
-  @@unique([userId, productId, variantId])
+  @@unique([userId, productId, variantId, partsKey])
   @@index([userId, createdAt])
 }
 
@@ -2961,6 +2973,10 @@ model Drop {
   /// the uuid above stays the key. Written by the publicCode client extension.
   publicCode String? @unique @db.VarChar(32)
   groupCode         String            @unique
+  /// SINGLE: a drop with its own serialized units. GROUP: a box made of other
+  /// drops (DropGroupItem). A box has no units, variants or content of its own;
+  /// each box sold takes units from its parts. docs/products/group-drops.md.
+  kind              DropKind          @default(SINGLE)
   name              String
   description       String?
   collectionId      String?           @db.Uuid
@@ -3007,6 +3023,10 @@ model Drop {
   dropImages   DropImage[]
   dropVariants DropVariant[]
   dropPrices   DropPrice[]
+  /// For a GROUP drop: what is in the box.
+  groupItems   DropGroupItem[]   @relation("DropGroupParent")
+  /// The boxes this drop is a part of.
+  includedIn   DropGroupItem[]   @relation("DropGroupChild")
 
   // ── Cross-module back-relations ───────────────────────────────────────────
   skus             Sku[]
@@ -3017,6 +3037,8 @@ model Drop {
   evolutionRules   EvolutionRule[]
   orders           Order[]
   orderLines       OrderLine[]
+  /// Order lines sold as part of this box (GROUP drops only).
+  groupOrderLines  OrderLine[]       @relation("OrderLineGroup")
   shippingRates    ShippingRate[]
   royaltyRules     RoyaltyRule[]
   wishlistItems    WishlistItem[]
@@ -3241,6 +3263,33 @@ model DropPrice {
   updatedAt     DateTime
 
   @@unique([dropId, variantId, marketId, effectiveFrom])
+}
+
+/// One part of a box: `quantity` units of the drop `childId` go into every
+/// box of `groupId`. Units come from the child's own stock at checkout, with
+/// the variant the buyer picks when the child has variants.
+model DropGroupItem {
+  id         String   @id @db.Uuid
+  /// Human-readable record id (`dgi…`). Written by the publicCode extension.
+  publicCode String?  @unique @db.VarChar(32)
+  groupId    String   @db.Uuid
+  group      Drop     @relation("DropGroupParent", fields: [groupId], references: [id])
+  childId    String   @db.Uuid
+  child      Drop     @relation("DropGroupChild", fields: [childId], references: [id])
+  /// Units of the child in one box. 1–5.
+  quantity   Int      @default(1)
+  position   Int
+  createdAt  DateTime
+  updatedAt  DateTime
+
+  @@unique([groupId, childId])
+  @@index([childId])
+}
+
+/// Whether a drop is a product of its own or a box of other drops.
+enum DropKind {
+  SINGLE
+  GROUP
 }
 
 /// Lifecycle state of a drop. APPROVED means cleared for release; PUBLISHED

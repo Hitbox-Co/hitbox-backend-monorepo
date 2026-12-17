@@ -123,6 +123,12 @@ export interface BuyerOrderLine {
     /** 1-based order of the line. */
     position: number;
     product: BuyerOrderProduct;
+    /**
+     * Set when this line is one part of a box (group drop): the box, a key shared
+     * by the part lines of that box, and how many boxes. Lines with the same
+     * `group.key` are drawn together as one box. docs/products/group-drops.md.
+     */
+    group: { dropId: string; name: string; key: string; quantity: number } | null;
     /** e.g. "M / Black". Null for a drop without variants. */
     variantLabel: string | null;
     quantity: number;

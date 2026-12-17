@@ -5,6 +5,8 @@ export const SKUS_ERROR_CODES = {
     PRODUCT_NOT_FOUND: 'SKUS_PRODUCT_NOT_FOUND',
     /** Refused: minting would push the edition past `Product.totalSupply`. */
     SUPPLY_EXCEEDED: 'SKUS_SUPPLY_EXCEEDED',
+    /** Refused: the drop is a box (GROUP). A box sells its parts' units and has none of its own. */
+    GROUP_HAS_NO_UNITS: 'SKUS_GROUP_HAS_NO_UNITS',
     /** Minting would take a variant past its own `DropVariant.totalSupply`. */
     VARIANT_SUPPLY_EXCEEDED: 'SKUS_VARIANT_SUPPLY_EXCEEDED',
     /** Refused: an NFC tag UID is already bound to another unit. */

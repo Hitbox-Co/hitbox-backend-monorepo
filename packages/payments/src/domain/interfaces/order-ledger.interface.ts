@@ -14,7 +14,10 @@
 export interface BasketLineInput {
     productId: string;
     variantId?: string | null;
+    /** For a box: the number of boxes. */
     quantity: number;
+    /** Box only: the variant picked for each part. docs/products/group-drops.md. */
+    parts?: { productId: string; variantId?: string | null }[] | null;
 }
 
 export interface PlaceOrderInput {
@@ -49,6 +52,8 @@ export interface PlacedOrderLine {
     /** One held unit per quantity. */
     skuIds: string[];
     reservationIds: string[];
+    /** Set when the line is one part of a box. */
+    group?: { dropId: string; key: string; quantity: number } | null;
 }
 
 export interface PlacedOrder {
@@ -72,8 +77,10 @@ export interface QuoteSaleInput {
     productId: string;
     variantId?: string | null;
     marketId?: string | null;
-    /** Units wanted (default 1): the answer says whether that many are free. */
+    /** Units wanted (default 1): the answer says whether that many are free. For a box, boxes. */
     quantity?: number;
+    /** Box only: the variant picked for each part. */
+    parts?: { productId: string; variantId?: string | null }[] | null;
     /**
      * Only used when `marketId` is absent: the server's backup for picking the
      * market (buyer's preferred market, then their address country, then the
@@ -98,6 +105,8 @@ export interface QuotedSale {
     availableUnits: number;
     /** Shipping for the quantity asked about, tax included. `"0.00"` when no rate applies. */
     shippingAmount?: string;
+    /** Box only: the box price split per part for the quantity asked about. */
+    parts?: { productId: string; variantId: string | null; quantity: number; subtotal: string }[] | null;
 }
 
 export interface IOrderLedger {

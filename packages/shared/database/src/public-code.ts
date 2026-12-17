@@ -178,6 +178,7 @@ export const PUBLIC_CODE_PREFIXES: Record<string, string> = {
     DropImage: 'dim',
     DropPrice: 'dpr',
     DropVariantOption: 'dvo',
+    DropGroupItem: 'dgi',
     DropType: 'dty',
     DropTypeDimension: 'dtd',
     DropTypeDimensionValue: 'dtv',

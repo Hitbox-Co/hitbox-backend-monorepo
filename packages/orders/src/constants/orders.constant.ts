@@ -15,6 +15,12 @@ export const ORDERS_ERROR_CODES = {
     /** No active price row exists for the buyer's market. */
     NO_PRICE: 'ORDERS_NO_PRICE',
 
+    // ── Boxes / group drops (docs/products/group-drops.md) ──────────────────
+    /** A part of the box has variants and none was picked in `parts`. */
+    GROUP_VARIANT_REQUIRED: 'ORDERS_GROUP_VARIANT_REQUIRED',
+    /** `parts` names a drop that is not in the box, or was sent for a drop that is not a box. */
+    GROUP_PART_INVALID: 'ORDERS_GROUP_PART_INVALID',
+
     // ── Cart (docs/mobile-app/cart-api.md) ──────────────────────────────────
     /** No cart item with that id belongs to the caller. */
     CART_ITEM_NOT_FOUND: 'ORDERS_CART_ITEM_NOT_FOUND',

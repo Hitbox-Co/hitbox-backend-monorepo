@@ -47,6 +47,18 @@ const basePriceArgs = {
     },
 } satisfies Prisma.Drop$dropPricesArgs;
 
+/** A drop named as a part of a box, as the box rules see it. */
+export interface GroupPartCandidate {
+    id: string;
+    name: string;
+    kind: 'SINGLE' | 'GROUP';
+    isActive: boolean;
+    archivedAt: Date | null;
+    organizationId: string | null;
+    artistId: string | null;
+    skuCount: number;
+}
+
 /** Drops with an active base price in this market: the region filter for the lists. */
 export function pricedInMarket(marketId: string): Prisma.DropWhereInput {
     return {
@@ -67,6 +79,39 @@ const listInclude = {
     dropType: { select: { code: true, name: true, variantMode: true } },
     collection: { include: { artist: true } },
     artist: true,
+    // A box's contents, with what the app needs to show them and pick a variant.
+    // Empty for a SINGLE drop.
+    groupItems: {
+        orderBy: { position: 'asc' },
+        select: {
+            quantity: true,
+            position: true,
+            child: {
+                select: {
+                    id: true,
+                    name: true,
+                    status: true,
+                    isActive: true,
+                    archivedAt: true,
+                    dropImages: { ...imageArgs, take: 1 },
+                    dropType: { select: { code: true, name: true, variantMode: true } },
+                    dropVariants: {
+                        where: { archivedAt: null, isActive: true },
+                        orderBy: { position: 'asc' },
+                        select: {
+                            id: true,
+                            label: true,
+                            variantCode: true,
+                            options: {
+                                orderBy: { position: 'asc' },
+                                select: { dimensionCode: true, valueCode: true, valueLabel: true, hexCode: true },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    },
 } satisfies Prisma.DropInclude;
 
 export type ProductWithRelations = Prisma.DropGetPayload<{ include: typeof listInclude }>;
@@ -107,6 +152,24 @@ const dropCardStateSelect = {
         where: { archivedAt: null },
         orderBy: { position: 'asc' },
         select: { id: true, label: true, isActive: true },
+    },
+    // A box's parts, so a cart row can name the sizes picked for them.
+    groupItems: {
+        orderBy: { position: 'asc' },
+        select: {
+            quantity: true,
+            child: {
+                select: {
+                    id: true,
+                    name: true,
+                    dropVariants: {
+                        where: { archivedAt: null, isActive: true },
+                        orderBy: { position: 'asc' },
+                        select: { id: true, label: true },
+                    },
+                },
+            },
+        },
     },
 } satisfies Prisma.DropSelect;
 
@@ -1154,6 +1217,98 @@ export class ProductRepository {
             ...(options.setPublishedAt ? { publishedAt: now } : {}),
             updatedAt: now,
         });
+    }
+
+    // ── Group drops (boxes) ──────────────────────────────────────────────
+
+    /** What the box rules need to know about each drop named as a part. */
+    async findPartCandidates(ids: string[]): Promise<GroupPartCandidate[]> {
+        if (ids.length === 0) return [];
+        const rows = await this.prisma.drop.findMany({
+            where: { id: { in: ids } },
+            select: {
+                id: true,
+                name: true,
+                kind: true,
+                isActive: true,
+                archivedAt: true,
+                organizationId: true,
+                artistId: true,
+                _count: { select: { skus: true } },
+            },
+        });
+        return rows.map(({ _count, ...row }) => ({ ...row, skuCount: _count.skus }));
+    }
+
+    /** Writes a box's parts in order. Inside the caller's transaction. */
+    async writeGroupItems(
+        tx: Prisma.TransactionClient,
+        groupId: string,
+        parts: { dropId: string; quantity: number }[],
+        now: Date,
+    ): Promise<void> {
+        await tx.dropGroupItem.createMany({
+            data: parts.map((part, index) => ({
+                id: randomUUID(),
+                groupId,
+                childId: part.dropId,
+                quantity: part.quantity,
+                position: index + 1,
+                createdAt: now,
+                updatedAt: now,
+            })),
+        });
+    }
+
+    /**
+     * Replaces a box's parts, and its organization and artist with them, in
+     * one transaction.
+     */
+    async replaceGroupItems(input: {
+        groupId: string;
+        parts: { dropId: string; quantity: number }[];
+        organizationId: string | null;
+        artistId: string | null;
+    }): Promise<ProductWithRelations> {
+        const now = new Date();
+        const product = await this.prisma.$transaction(async (tx) => {
+            await tx.dropGroupItem.deleteMany({ where: { groupId: input.groupId } });
+            await this.writeGroupItems(tx, input.groupId, input.parts, now);
+            return tx.drop.update({
+                where: { id: input.groupId },
+                data: { organizationId: input.organizationId, artistId: input.artistId, updatedAt: now },
+                include: listInclude,
+            });
+        });
+        await Promise.all([
+            this.cache.invalidateEntity(product.id, product.groupCode),
+            this.cache.invalidateLists(),
+        ]);
+        return product;
+    }
+
+    /**
+     * Boxes of this group sold or on hold right now. A box counts while its order
+     * is paid and not cancelled or refunded, or unpaid with a live hold. Part lines
+     * of one box entry share a `groupKey`, so each entry is counted once.
+     */
+    async groupBoxesTaken(groupId: string, now: Date): Promise<{ sold: number; held: number }> {
+        const rows = await this.prisma.$queryRaw<{ status: string; boxes: bigint | number | null }[]>(Prisma.sql`
+            SELECT g.status, SUM(g.qty) AS boxes FROM (
+                SELECT DISTINCT ol."groupKey", ol."groupQuantity" AS qty,
+                       CASE WHEN o."status" = 'PENDING_PAYMENT' THEN 'HELD' ELSE 'SOLD' END AS status
+                FROM "OrderLine" ol
+                JOIN "Order" o ON o."id" = ol."orderId"
+                WHERE ol."groupDropId" = ${groupId}::uuid
+                  AND (o."status" IN ('PAID', 'PROCESSING', 'SHIPPED', 'DELIVERED')
+                       OR (o."status" = 'PENDING_PAYMENT' AND EXISTS (
+                           SELECT 1 FROM "InventoryReservation" r
+                           WHERE r."orderId" = o."id" AND r."status" = 'HELD'
+                             AND r."expiresAt" > ${now.toISOString()}::timestamp)))
+            ) g GROUP BY g.status
+        `);
+        const of = (status: string) => Number(rows.find((r) => r.status === status)?.boxes ?? 0);
+        return { sold: of('SOLD'), held: of('HELD') };
     }
 
     async archive(id: string): Promise<ProductWithRelations> {

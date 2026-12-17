@@ -14,6 +14,8 @@ Code: `packages/products` (`createRouter`, `ProductController`,
 `ProductService.toResponse`, `ProductRepository.findMany`,
 `dto/product.dto.ts`).
 
+Every drop now has `kind` (`SINGLE` or `GROUP`) and `parts`. A `GROUP` drop is a box of other drops. `parts` lists them, with each part's `variants` for a size picker, and is empty for a normal drop. See [../products/group-drops.md](../products/group-drops.md).
+
 "Drop" and "product" mean the same thing here. The table is `Drop`; the routes
 still say `products`.
 

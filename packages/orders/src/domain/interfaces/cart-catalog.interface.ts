@@ -22,6 +22,8 @@ export interface CartDropCard {
     /** REMOVED | NOT_ON_SALE | NOT_RELEASED_YET | CLOSED | NO_PRICE | NOT_AVAILABLE_IN_REGION; null when purchasable. */
     unavailableReason: string | null;
     variants: { id: string; label: string; isActive: boolean }[];
+    /** Box only (else empty or absent): its parts and their active variants. */
+    parts?: { dropId: string; name: string; quantity: number; variants: { id: string; label: string }[] }[];
 }
 
 /**

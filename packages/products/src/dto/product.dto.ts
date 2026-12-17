@@ -2,6 +2,9 @@ import { z } from 'zod';
 import { ComplianceStatus, DropStatus, DropPriceStatus } from '@hitbox/database';
 import {
     DEFAULT_PRODUCT_GROUP_CODE,
+    GROUP_MAX_PARTS,
+    GROUP_MIN_UNITS,
+    GROUP_PART_MAX_QUANTITY,
     PRODUCT_CODE_GROUP_LENGTH,
     PRODUCT_CODE_UNIQUE_LENGTH,
     PRODUCT_IMAGE_MAX,
@@ -506,6 +509,44 @@ export const updateProductSchema = createProductSchema
     .strict();
 
 export type UpdateProductDto = z.infer<typeof updateProductSchema>;
+
+// ── Group drops (boxes) ─────────────────────────────────────────────────
+// docs/products/group-drops.md
+
+/** One part of a box: a drop and how many of its units go in every box. */
+const groupPartSchema = z
+    .object({
+        dropId: z.string().uuid(),
+        quantity: z.coerce.number().int().min(1).max(GROUP_PART_MAX_QUANTITY).default(1),
+    })
+    .strict();
+
+const groupParts = z
+    .array(groupPartSchema)
+    .min(1)
+    .max(GROUP_MAX_PARTS)
+    .refine((parts) => parts.reduce((sum, p) => sum + p.quantity, 0) >= GROUP_MIN_UNITS, {
+        message: `A box holds at least ${GROUP_MIN_UNITS} units in total.`,
+    })
+    .refine((parts) => new Set(parts.map((p) => p.dropId)).size === parts.length, {
+        message: 'Each drop may appear once; use `quantity` for more than one unit of it.',
+    });
+
+/**
+ * `POST /admin/products/groups`: a box. The catalog fields of a drop, minus
+ * what a box does not have of its own: units (`skus`), a drop type, and an
+ * owner. The organization and artist come from the parts.
+ * `totalSupply` is the number of boxes that may be sold.
+ */
+export const createGroupDropSchema = createProductSchema
+    .omit({ skus: true, dropType: true, collectionId: true, artistId: true, organizationId: true })
+    .extend({ parts: groupParts })
+    .strict();
+export type CreateGroupDropDto = z.infer<typeof createGroupDropSchema>;
+
+/** `PUT /admin/products/:id/parts`: the box's whole contents. */
+export const replaceGroupPartsSchema = z.object({ parts: groupParts }).strict();
+export type ReplaceGroupPartsDto = z.infer<typeof replaceGroupPartsSchema>;
 
 /**
  * Taking a drop live.

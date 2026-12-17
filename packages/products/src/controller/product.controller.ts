@@ -5,7 +5,9 @@ import { buildProductDetailAccess } from '../domain/product-access';
 import type { ProductsPrincipal } from '../domain/product-access';
 import {
     attachProductImagesSchema,
+    createGroupDropSchema,
     createProductSchema,
+    replaceGroupPartsSchema,
     listProductsQuerySchema,
     productDetailQuerySchema,
     publishProductSchema,
@@ -85,6 +87,23 @@ export class ProductController {
     create: RequestHandler = asyncHandler(async (req, res) => {
         const dto = createProductSchema.parse(req.body);
         res.status(201).json({ data: await this.service.create(dto) });
+    });
+
+    /** POST /admin/products/groups — create a box (group drop). */
+    createGroup: RequestHandler = asyncHandler(async (req, res) => {
+        const dto = createGroupDropSchema.parse(req.body);
+        res.status(201).json({ data: await this.service.createGroup(dto) });
+    });
+
+    /** GET /admin/products/:id/parts — what is in a box. */
+    listParts: RequestHandler = asyncHandler(async (req, res) => {
+        res.json({ data: await this.service.listParts(req.params.id as string) });
+    });
+
+    /** PUT /admin/products/:id/parts — replace a box's contents (DRAFT or REJECTED only). */
+    replaceParts: RequestHandler = asyncHandler(async (req, res) => {
+        const dto = replaceGroupPartsSchema.parse(req.body);
+        res.json({ data: await this.service.replaceParts(req.params.id as string, dto) });
     });
 
     /** PATCH /products/:id */

@@ -112,7 +112,7 @@ describe('OrderLedgerAdapter.quoteSale', () => {
         const { adapter } = build();
         await expect(adapter.quoteSale({ productId: 'p1' })).resolves.toEqual({
             productId: 'p1', variantId: null, marketId: 'm-in', currency: 'INR', unitPrice: '2499.00',
-            availability: 'IN_STOCK', unavailableReason: null, availableUnits: 1, shippingAmount: '0.00',
+            availability: 'IN_STOCK', unavailableReason: null, availableUnits: 1, shippingAmount: '0.00', parts: null,
         });
     });
 });

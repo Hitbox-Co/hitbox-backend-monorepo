@@ -9,6 +9,8 @@
 > [drop-types-and-variants.md](drop-types-and-variants.md).
 > Session handling and the Clerk flow: [authentication.md](authentication.md).
 > The rest of the admin write surface: [admin-write-apis.md](admin-write-apis.md).
+> Boxes made of other drops (`POST /admin/products/groups`, `GET|PUT /admin/products/:id/parts`):
+> [../products/group-drops.md](../products/group-drops.md).
 
 ---
 
