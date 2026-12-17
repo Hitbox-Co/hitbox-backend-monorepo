@@ -15,6 +15,8 @@ export interface DropContentDropRef {
     name: string;
     /** Units in the edition — serial numbers run 1…totalSupply. */
     totalSupply: number;
+    /** SINGLE: a drop with its own units. GROUP: a box of other drops, which has no content of its own. */
+    kind: 'SINGLE' | 'GROUP';
 }
 
 /** One content tier of a drop, as the artist who owns the drop sees it. */

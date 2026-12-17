@@ -468,6 +468,8 @@ export class DashboardRepository {
                     complianceStatus: true, isAgeSpecific: true, minimumAge: true,
                     organizationId: true, artistId: true, collectionId: true,
                     isActive: true, rewardPoints: true, publishedAt: true, createdAt: true,
+                    // SINGLE or GROUP (a box of other drops): docs/products/group-drops.md.
+                    kind: true,
                 },
             }),
         ]);

@@ -97,7 +97,13 @@ export class DropContentAccessService {
             });
         }
         return {
-            drop: { id: drop.id, publicCode: drop.publicCode, name: drop.name, totalSupply: drop.totalSupply },
+            drop: {
+                id: drop.id,
+                publicCode: drop.publicCode,
+                name: drop.name,
+                totalSupply: drop.totalSupply,
+                kind: drop.kind ?? 'SINGLE',
+            },
             myUnits: units.map(unitRef),
             content,
         };

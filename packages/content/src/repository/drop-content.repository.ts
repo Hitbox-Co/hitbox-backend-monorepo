@@ -82,6 +82,8 @@ export interface DropRef {
     archived: boolean;
     /** A box (GROUP drop): it has no content of its own. Optional for older test doubles. */
     isGroup?: boolean;
+    /** SINGLE or GROUP. Optional for older test doubles, which mean SINGLE. */
+    kind?: 'SINGLE' | 'GROUP';
 }
 
 export interface OwnedUnit {
@@ -414,6 +416,7 @@ export class DropContentRepository {
         if (!row) return null;
         return {
             isGroup: row.kind === 'GROUP',
+            kind: row.kind,
             id: row.id,
             publicCode: row.publicCode,
             name: row.name,

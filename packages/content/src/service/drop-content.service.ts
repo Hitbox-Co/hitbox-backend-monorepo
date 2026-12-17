@@ -350,7 +350,13 @@ export class DropContentService {
 }
 
 function dropRef(drop: DropRef) {
-    return { id: drop.id, publicCode: drop.publicCode, name: drop.name, totalSupply: drop.totalSupply };
+    return {
+        id: drop.id,
+        publicCode: drop.publicCode,
+        name: drop.name,
+        totalSupply: drop.totalSupply,
+        kind: drop.kind ?? 'SINGLE',
+    };
 }
 
 function regularExists(bundleId: string | null): AppError {

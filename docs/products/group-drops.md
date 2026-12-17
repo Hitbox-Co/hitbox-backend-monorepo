@@ -95,6 +95,14 @@ It is only allowed while the box is **DRAFT or REJECTED**, the same gate as vari
 ### Public catalog
 `GET /api/v1/products/:id` and `/code/:groupCode` return `kind` and `parts` on every drop. `parts` is empty for a normal drop. The app uses `parts[].variants` to show a size picker for each part.
 
+### Other responses that carry `kind`
+`kind` is `"SINGLE"` or `"GROUP"`, so a screen can tell a box apart without another call:
+
+| Endpoint | Where |
+| --- | --- |
+| `GET /api/v1/admin/dashboard/products` | On every row, e.g. for a "Box" badge in the dashboard drop list. |
+| `GET /api/v1/artist/drops/:id/content` | On `drop`. The buyer drop-content answers carry it on `drop` too. For a box, hide "Add content": creating it is refused with `DROP_CONTENT_GROUP_HAS_NO_CONTENT`. |
+
 ---
 
 ## 3. Buying a box
