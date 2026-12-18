@@ -14,6 +14,15 @@ const ZERO_DECIMAL = new Set([
  * "2499.00" → 249900. Done on the string, never through a float: 0.29 * 100
  * is 28.999999999999996.
  */
+/** 30500 → "305.00" (or "305" → "305" for a zero-decimal currency). Integer math, no floats. */
+export function fromMinorUnits(minor: number, currency: string): string {
+    if (!Number.isInteger(minor)) throw new Error(`Not a whole number of minor units: ${minor}`);
+    if (ZERO_DECIMAL.has(currency.toUpperCase())) return String(minor);
+    const sign = minor < 0 ? '-' : '';
+    const abs = Math.abs(minor);
+    return `${sign}${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, '0')}`;
+}
+
 export function toMinorUnits(amount: string, currency: string): number {
     const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(amount.trim());
     if (!match) throw new Error(`Not a money amount: "${amount}"`);

@@ -9,6 +9,8 @@
     "jobs:checkout-sweep": "tsx scripts/checkout-sweep.ts",
     "jobs:release-refunded-units": "tsx scripts/release-refunded-units.ts",
     "jobs:royalty-quarterly-payout": "tsx scripts/royalty-quarterly-payout.ts",
+    "jobs:backfill-gateway-fees": "tsx scripts/backfill-gateway-fees.ts",
+    "jobs:backfill-cost-of-goods": "tsx scripts/backfill-cost-of-goods.ts",
     "build": "tsc",
     "test": "tsx --test tests/*.test.ts"
   },

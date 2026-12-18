@@ -23,6 +23,21 @@ export interface IFinancePostings {
         description?: string;
     }): Promise<{ posted: boolean; entryId: string | null }>;
 
+    /**
+     * Books the provider's processing fee for one payment, as its own entry.
+     * Idempotent on the payment transaction id. Amount in the charge currency.
+     */
+    postGatewayFee(input: {
+        orderId: string;
+        paymentTransactionId: string;
+        amount: string;
+        currency: string;
+        description?: string;
+    }): Promise<{ posted: boolean; entryId: string | null }>;
+
+    /** Of these payment transactions, the ones whose fee is already booked. */
+    gatewayFeesPosted(paymentTransactionIds: string[]): Promise<Set<string>>;
+
     /** Books a refund. Idempotent on the refund request id. */
     postRefund(input: {
         orderId: string;

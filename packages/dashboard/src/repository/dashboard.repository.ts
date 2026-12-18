@@ -312,8 +312,18 @@ export class DashboardRepository {
     ): Promise<{ currency: Currency; costOfGoods: Prisma.Decimal; gatewayFee: Prisma.Decimal }[]> {
         return this.prisma.$queryRaw(Prisma.sql`
             SELECT f.currency AS currency,
-                   COALESCE(sum(CASE WHEN f.direction = 'CREDIT' THEN f."costOfGoods" ELSE -f."costOfGoods" END), 0) AS "costOfGoods",
-                   COALESCE(sum(CASE WHEN f.direction = 'CREDIT' THEN f."gatewayFee"  ELSE -f."gatewayFee"  END), 0) AS "gatewayFee"
+                   -- Cost comes from COST_OF_GOODS entries (one per settled order), debits less
+                   -- any credit correcting them. Not the "costOfGoods" column, which the sale
+                   -- line also carries on older rows and the old seed (counting cost twice).
+                   COALESCE(sum(CASE WHEN f.category = 'COST_OF_GOODS'
+                                     THEN CASE WHEN f.direction = 'DEBIT' THEN f.amount ELSE -f.amount END
+                                     ELSE 0 END), 0) AS "costOfGoods",
+                   -- Fees come from GATEWAY_FEE entries (Stripe's fee per payment, and chargeback
+                   -- fees), debits less any credit correcting them. Not the "gatewayFee" column,
+                   -- which older sale lines also carry and would count a fee twice.
+                   COALESCE(sum(CASE WHEN f.category = 'GATEWAY_FEE'
+                                     THEN CASE WHEN f.direction = 'DEBIT' THEN f.amount ELSE -f.amount END
+                                     ELSE 0 END), 0) AS "gatewayFee"
             FROM "FinanceLedgerEntry" f
             LEFT JOIN "Order" o ON o.id = f."orderId"
             WHERE f."createdAt" >= ${period.from} AND f."createdAt" < ${period.to}

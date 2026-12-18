@@ -1,11 +1,13 @@
 import { GatewayError } from '../domain/gateway-error';
-import { toMinorUnits } from '../domain/minor-units';
+import { fromMinorUnits, toMinorUnits } from '../domain/minor-units';
 import type {
     CreateChargeInput,
     CreateChargeResult,
     CreateRefundInput,
     CreateRefundResult,
+    GetPaymentFeeInput,
     IPaymentGateway,
+    PaymentFee,
 } from '../domain/interfaces/payment-gateway.interface';
 
 /**
@@ -61,6 +63,44 @@ function encodeForm(params: Record<string, string | number | boolean | Record<st
 
 export { toMinorUnits };
 
+/**
+ * A charge with `balance_transaction` expanded → the fee in the charge's own
+ * currency. Null while the balance transaction does not exist yet.
+ *
+ * When the account settles in another currency, `exchange_rate` converts the
+ * charge currency into it (settlement = charge × rate), so the fee in the
+ * charge currency is fee ÷ rate, rounded to the minor unit.
+ */
+export function feeOfCharge(charge: Record<string, unknown>): PaymentFee | null {
+    const bt = charge['balance_transaction'];
+    if (typeof bt !== 'object' || bt === null) return null;
+    const txn = bt as Record<string, unknown>;
+    const feeMinor = txn['fee'];
+    const settlementCurrency = typeof txn['currency'] === 'string' ? txn['currency'].toUpperCase() : null;
+    const chargeCurrency = typeof charge['currency'] === 'string' ? charge['currency'].toUpperCase() : null;
+    if (typeof feeMinor !== 'number' || !settlementCurrency || !chargeCurrency) return null;
+
+    const settlementAmount = fromMinorUnits(feeMinor, settlementCurrency);
+    const rate = typeof txn['exchange_rate'] === 'number' ? txn['exchange_rate'] : null;
+    let amount = settlementAmount;
+    if (settlementCurrency !== chargeCurrency) {
+        if (!rate || rate <= 0) return null;
+        // Through minor units of the charge currency, so rounding happens once.
+        const chargeMinorPerMajor = toMinorUnits('1', chargeCurrency);
+        const settleMinorPerMajor = toMinorUnits('1', settlementCurrency);
+        const converted = Math.round(((feeMinor / settleMinorPerMajor) / rate) * chargeMinorPerMajor);
+        amount = fromMinorUnits(converted, chargeCurrency);
+    }
+    return {
+        amount,
+        currency: chargeCurrency,
+        settlementAmount,
+        settlementCurrency,
+        exchangeRate: settlementCurrency !== chargeCurrency && rate ? String(rate) : null,
+        balanceTransactionId: String(txn['id'] ?? ''),
+    };
+}
+
 export function createStripeGateway(deps: StripeGatewayDeps): IPaymentGateway {
     const doFetch = deps.fetch ?? fetch;
     const apiBase = deps.apiBase ?? 'https://api.stripe.com';
@@ -69,8 +109,8 @@ export function createStripeGateway(deps: StripeGatewayDeps): IPaymentGateway {
     async function post(
         path: string,
         credentialsRef: string,
-        idempotencyKey: string,
-        params: Parameters<typeof encodeForm>[0],
+        idempotencyKey: string | null,
+        params: Parameters<typeof encodeForm>[0] | null,
     ): Promise<Record<string, unknown>> {
         const key = deps.resolveSecretKey(credentialsRef);
         if (!key) {
@@ -82,16 +122,23 @@ export function createStripeGateway(deps: StripeGatewayDeps): IPaymentGateway {
 
         let response: Response;
         try {
-            response = await doFetch(`${apiBase}${path}`, {
-                method: 'POST',
-                headers: {
-                    Authorization: `Bearer ${key}`,
-                    'Content-Type': 'application/x-www-form-urlencoded',
-                    'Idempotency-Key': idempotencyKey,
-                },
-                body: encodeForm(params),
-                signal: AbortSignal.timeout(timeoutMs),
-            });
+            // params null = a GET (reads need no body and no idempotency key).
+            response = await doFetch(`${apiBase}${path}`, params === null
+                ? {
+                    method: 'GET',
+                    headers: { Authorization: `Bearer ${key}` },
+                    signal: AbortSignal.timeout(timeoutMs),
+                }
+                : {
+                    method: 'POST',
+                    headers: {
+                        Authorization: `Bearer ${key}`,
+                        'Content-Type': 'application/x-www-form-urlencoded',
+                        ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
+                    },
+                    body: encodeForm(params),
+                    signal: AbortSignal.timeout(timeoutMs),
+                });
         } catch (error) {
             throw new GatewayError('UNREACHABLE', (error as Error).message);
         }
@@ -156,6 +203,25 @@ export function createStripeGateway(deps: StripeGatewayDeps): IPaymentGateway {
                 );
             }
             return { gatewayRefundId: String(refund['id']), settled: status === 'succeeded' };
+        },
+
+        async getPaymentFee(input: GetPaymentFeeInput): Promise<PaymentFee | null> {
+            // The fee lives on the charge's balance transaction, which no
+            // payment webhook carries. One read with it expanded.
+            const ref = encodeURIComponent(input.paymentGatewayRef);
+            let charge: Record<string, unknown> | null;
+            if (input.paymentGatewayRef.startsWith('ch_')) {
+                charge = await post(`/v1/charges/${ref}?expand[]=balance_transaction`, input.credentialsRef, null, null);
+            } else {
+                const intent = await post(
+                    `/v1/payment_intents/${ref}?expand[]=latest_charge.balance_transaction`,
+                    input.credentialsRef, null, null,
+                );
+                const latest = intent['latest_charge'];
+                charge = typeof latest === 'object' && latest !== null ? latest as Record<string, unknown> : null;
+            }
+            if (!charge) return null;
+            return feeOfCharge(charge);
         },
     };
 }

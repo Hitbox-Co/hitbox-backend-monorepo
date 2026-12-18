@@ -58,8 +58,38 @@ export interface CreateRefundResult {
     settled: boolean;
 }
 
+export interface GetPaymentFeeInput {
+    /** The PaymentIntent (pi_…) or Charge (ch_…) that took the money. */
+    paymentGatewayRef: string;
+    credentialsRef: string;
+}
+
+/**
+ * What the provider kept for processing one payment. Stripe records it on the
+ * charge's balance transaction, never on the payment webhook itself.
+ */
+export interface PaymentFee {
+    /** The fee in the currency the buyer was charged, so margin stays in one currency. "9.15" */
+    amount: string;
+    /** The charge currency, upper case. */
+    currency: string;
+    /** The fee as the provider booked it, in the account's settlement currency. */
+    settlementAmount: string;
+    settlementCurrency: string;
+    /** Charge currency → settlement currency. Null when they are the same. */
+    exchangeRate: string | null;
+    /** The provider's balance transaction id (txn_…). */
+    balanceTransactionId: string;
+}
+
 export interface IPaymentGateway {
     readonly name: 'STRIPE';
     createCharge(input: CreateChargeInput): Promise<CreateChargeResult>;
     createRefund(input: CreateRefundInput): Promise<CreateRefundResult>;
+    /**
+     * The processing fee on a settled payment, or null while the provider has
+     * not worked it out yet (Stripe then sends `charge.updated` once it has).
+     * Optional so test doubles and other providers need not implement it.
+     */
+    getPaymentFee?(input: GetPaymentFeeInput): Promise<PaymentFee | null>;
 }

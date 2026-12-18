@@ -157,3 +157,6 @@ export type {
     ReturnEvidenceUploadView,
     WebhookEventView,
 } from './dto/payments.dto';
+export { GatewayFeeService } from './service/gateway-fee.service';
+export type { GatewayFeeOutcome, GatewayFeeResult } from './service/gateway-fee.service';
+export type { PaymentFee } from './domain/interfaces/payment-gateway.interface';

@@ -21,6 +21,20 @@ export class PaymentRepository {
         return this.prisma.paymentTransaction.findFirst({ where: { gatewayRef } });
     }
 
+    /** Settled Stripe payments, by id, a page at a time: what the fee backfill walks. */
+    listSettledStripe(input: { afterId: string | null; take: number }): Promise<PaymentTransaction[]> {
+        return this.prisma.paymentTransaction.findMany({
+            where: {
+                status: 'SUCCEEDED',
+                gateway: 'STRIPE',
+                gatewayRef: { not: null },
+                ...(input.afterId ? { id: { gt: input.afterId } } : {}),
+            },
+            orderBy: { id: 'asc' },
+            take: input.take,
+        });
+    }
+
     /**
      * Creates a charge attempt, or returns the existing one for the same
      * idempotency key.

@@ -78,10 +78,17 @@ export interface FinanceModule {
     /** Consumed by payments: book sales, refunds, chargebacks, corrections. */
     postings: Pick<
         FinanceLedgerService,
-        'postSaleRevenue' | 'postRefund' | 'postChargeback' | 'postAdjustment'
+        | 'postSaleRevenue'
+        | 'postRefund'
+        | 'postChargeback'
+        | 'postAdjustment'
+        | 'postGatewayFee'
+        | 'gatewayFeesPosted'
     >;
     /** Exposed for jobs and scripts that run the sweep without HTTP. */
     payouts: RoyaltyPayoutService;
+    /** For the one-off cost-of-goods backfill job. */
+    costOfGoods: Pick<FinanceLedgerService, 'bookCostOfGoods' | 'backfillCostOfGoods'>;
     /** The quarterly run (catch-up accrual, then schedule), for the scheduled job. */
     quarterly: QuarterlyPayoutService;
     accrual: RoyaltyAccrualService;
@@ -144,6 +151,7 @@ export function createFinanceModule(deps: FinanceModuleDeps): FinanceModule {
         eventBus: deps.eventBus,
         audit,
         logger,
+        orderRevenue: deps.orderRevenue,
     });
 
     // Accrue at the sale. The handler swallows its own errors on purpose: a
@@ -160,6 +168,17 @@ export function createFinanceModule(deps: FinanceModuleDeps): FinanceModule {
                     'royalty accrual failed for sale — the quarterly catch-up will retry it',
                 );
             }
+            // The platform's own cost of the sale, next to its revenue. Same
+            // rule: never fail the webhook; `pnpm jobs:backfill-cost-of-goods`
+            // books anything missed.
+            try {
+                await ledger.bookCostOfGoods(payload.orderId);
+            } catch (error) {
+                logger.error(
+                    { err: error, orderId: payload.orderId },
+                    'cost of goods could not be booked for sale — run the backfill',
+                );
+            }
         },
     );
 
@@ -174,6 +193,7 @@ export function createFinanceModule(deps: FinanceModuleDeps): FinanceModule {
     return {
         royaltyReversal: accrual,
         postings: ledger,
+        costOfGoods: ledger,
         payouts,
         quarterly,
         accrual,

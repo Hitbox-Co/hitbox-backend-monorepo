@@ -154,6 +154,9 @@ export const STRIPE_EVENT_MAP: Record<string, string> = {
     'payment_intent.canceled': 'PAYMENT_FAILED',
     'charge.succeeded': 'PAYMENT_SUCCEEDED',
     'charge.failed': 'PAYMENT_FAILED',
+    // Sent when the charge's balance transaction appears, which is where Stripe
+    // records its processing fee. Used only to book that fee.
+    'charge.updated': 'CHARGE_UPDATED',
     // The refund object itself, in every state. `charge.refunded` is left
     // out: its object is the charge, and these three already cover it.
     'refund.created': 'REFUND_UPDATED',

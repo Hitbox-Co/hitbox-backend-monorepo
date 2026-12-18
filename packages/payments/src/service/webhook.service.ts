@@ -10,6 +10,7 @@ import { verifyStripeSignature } from '../domain/webhook-signature';
 import type { PaymentRepository } from '../repository/payment.repository';
 import type { WebhookRepository } from '../repository/webhook.repository';
 import type { DisputeService } from './dispute.service';
+import type { GatewayFeeService } from './gateway-fee.service';
 import type { PaymentService } from './payment.service';
 import type { RefundService } from './refund.service';
 
@@ -28,6 +29,8 @@ export interface WebhookServiceDeps {
     paymentService: PaymentService;
     refunds: RefundService;
     disputes: DisputeService;
+    /** Books Stripe's processing fee after settlement. Optional for tests. */
+    fees?: GatewayFeeService | undefined;
     signingSecret: string;
     toleranceSeconds: number;
     logger: Logger;
@@ -155,10 +158,10 @@ export class WebhookService {
             case 'PAYMENT_SUCCEEDED': {
                 const transaction = await this.resolveTransaction(object);
                 if (!transaction) return;
+                const gatewayRef = this.stringField(object, 'id');
                 await this.deps.paymentService.settle({
                     transaction,
-                    gatewayRef: this.stringField(object, 'id'),
-                    gatewayFee: this.feeOf(object),
+                    gatewayRef,
                     settledAt: this.timestampOf(payload),
                     // What the provider says it actually took: settlement refuses to
                     // mark an order paid if this is not the amount the order asked for.
@@ -166,6 +169,17 @@ export class WebhookService {
                     currency: this.stringField(object, 'currency'),
                     correlationId,
                 });
+                // The fee is not on this event: ask Stripe for it. Also on a
+                // redelivery, which costs nothing once the fee is booked.
+                await this.bookFee(transaction.id, gatewayRef);
+                return;
+            }
+            case 'CHARGE_UPDATED': {
+                // Only interesting once the balance transaction (and so the fee) exists.
+                if (object['balance_transaction'] == null) return;
+                const transaction = await this.resolveTransaction(object);
+                if (!transaction) return;
+                await this.bookFee(transaction.id, this.stringField(object, 'id'));
                 return;
             }
             case 'PAYMENT_FAILED': {
@@ -282,6 +296,13 @@ export class WebhookService {
             if (byRef) return byRef;
         }
 
+        // A charge event names the charge; the transaction holds its PaymentIntent.
+        const intentRef = this.stringField(object, 'payment_intent');
+        if (intentRef) {
+            const byIntent = await this.deps.payments.findByGatewayRef(intentRef);
+            if (byIntent) return byIntent;
+        }
+
         this.deps.logger.warn(
             { gatewayRef, transactionId },
             'webhook referenced a charge this platform does not know',
@@ -318,13 +339,15 @@ export class WebhookService {
     }
 
     /** The provider's own fee on the charge, in major units, if present. */
-    private feeOf(object: Record<string, unknown>): string | null {
-        const details = object['balance_transaction_details'];
-        if (typeof details === 'object' && details !== null) {
-            const fee = (details as Record<string, unknown>)['fee'];
-            if (typeof fee === 'number') return (fee / 100).toFixed(2);
-        }
-        return null;
+    /**
+     * Books Stripe's processing fee for a settled payment. Re-reads the
+     * transaction so it sees the status settlement just wrote. Never throws.
+     */
+    private async bookFee(transactionId: string, gatewayRef: string | null): Promise<void> {
+        if (!this.deps.fees) return;
+        const fresh = await this.deps.payments.findById(transactionId);
+        if (!fresh) return;
+        await this.deps.fees.recordFor(fresh, { gatewayRef });
     }
 
     private timestampOf(payload: Record<string, unknown>): Date {

@@ -872,8 +872,8 @@ export async function seedFinanceDemo(): Promise<FinanceSeedSummary> {
             category: FinanceCategory.SALE_REVENUE,
             amount: order.amount,
             currency: order.currency,
-            costOfGoods: cogs,
-            gatewayFee: fee,
+            // Cost and fee are their own COST_OF_GOODS and GATEWAY_FEE lines below,
+            // as the live system books them.
             postingKey: `sale:${order.id}`,
             description: `Sale settled — ${dropById.get(order.productId)?.name ?? 'drop'}`,
             createdAt: at,

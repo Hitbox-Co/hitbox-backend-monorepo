@@ -51,7 +51,7 @@ works only through the Stripe CLI (see [Local development](#local-development)).
 
 ## Events to subscribe to
 
-Subscribe the endpoint to exactly these **7 events**. Anything else is stored and
+Subscribe the endpoint to exactly these **8 events**. Anything else is stored and
 acknowledged with a 200 but does nothing.
 
 | Event | Required | What the backend does |
@@ -63,6 +63,7 @@ acknowledged with a 200 but does nothing.
 | `refund.failed` | **Yes** | Marks the refund failed so staff can retry |
 | `charge.dispute.created` | **Yes** | Opens a dispute case for the order |
 | `charge.dispute.closed` | **Yes** | Closes the case. A **lost** dispute books the loss and reverses the royalty |
+| `charge.updated` | **Yes** | Books Stripe's processing fee once the charge's balance transaction exists. The fee is also fetched right after `payment_intent.succeeded`; this event covers the case where Stripe had not worked it out yet. See [payments-and-webhooks.md](payments-and-webhooks.md#processing-fees) |
 
 Not needed:
 
@@ -88,7 +89,7 @@ signing secret**.
 
 1. Open **Developers → Webhooks → Add endpoint** (use **Test mode** first).
 2. **Endpoint URL:** `https://<your-api-host>/webhooks/payments/stripe`
-3. **Select events:** add the 7 events above (search for each name).
+3. **Select events:** add the 8 events above (search for each name).
 4. Save, then open the endpoint and click **Reveal** under **Signing secret**.
    It starts with `whsec_`.
 5. Put it in the backend's environment as `STRIPE_WEBHOOK_SECRET` and redeploy or
@@ -110,7 +111,8 @@ curl https://api.stripe.com/v1/webhook_endpoints \
   -d "enabled_events[]"=refund.updated \
   -d "enabled_events[]"=refund.failed \
   -d "enabled_events[]"=charge.dispute.created \
-  -d "enabled_events[]"=charge.dispute.closed
+  -d "enabled_events[]"=charge.dispute.closed \
+  -d "enabled_events[]"=charge.updated
 ```
 
 Use a **test** secret key (`sk_test_…`) for the test endpoint and the **live**
@@ -231,7 +233,7 @@ know`. To exercise a full settlement, pay for a real test order: create it with
 
 ## Go-live checklist
 
-- [ ] A **live-mode** endpoint exists at `https://<prod-api-host>/webhooks/payments/stripe` with the 7 events.
+- [ ] A **live-mode** endpoint exists at `https://<prod-api-host>/webhooks/payments/stripe` with the 8 events.
 - [ ] Production `STRIPE_WEBHOOK_SECRET` is that endpoint's live `whsec_…`, and `STRIPE_SECRET_KEY` is the live `sk_live_…`.
 - [ ] The test endpoint still points at staging, with its own test secret.
 - [ ] A live (small) payment settles an order and issues the invoice.

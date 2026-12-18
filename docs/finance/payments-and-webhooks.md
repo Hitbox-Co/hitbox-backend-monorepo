@@ -158,7 +158,8 @@ not by hoping the provider tries again.
 
 | Stripe event | Effect |
 | --- | --- |
-| `payment_intent.succeeded`, `charge.succeeded` | `PaymentService.settle` — order PAID, every unit committed, revenue booked. First the amount the provider took (minor units) and its currency must equal the order's total; a mismatch parks the payment for review and marks nothing paid |
+| `payment_intent.succeeded`, `charge.succeeded` | `PaymentService.settle` — order PAID, every unit committed, revenue booked. First the amount the provider took (minor units) and its currency must equal the order's total; a mismatch parks the payment for review and marks nothing paid. Then Stripe's processing fee is fetched and booked ([below](#processing-fees)) |
+| `charge.updated` | Once the charge has a balance transaction: books Stripe's processing fee, if it is not booked yet |
 | `payment_intent.payment_failed`, `charge.failed` | `PaymentService.fail` — order CANCELLED, every hold released |
 | `payment_intent.canceled` | Same as a failure, with the cancellation reason |
 | `refund.created`, `refund.updated`, `refund.failed` | Updates the refund's `gatewayStatus` (never backwards); a FAILED/CANCELED refund is flagged, audited and published as `payments.refund.failed`; a refund issued in the Stripe dashboard is matched to the order's APPROVED refund and processed. See [stripe-adapter.md §6](stripe-adapter.md#6-refund-webhooks--what-happens-after-process) |
@@ -169,6 +170,42 @@ not by hoping the provider tries again.
 That last row matters: an endpoint that 400s on an event type it did not ask for
 is an endpoint the provider eventually disables, taking the events that matter
 with it.
+
+### Processing fees
+
+Stripe keeps a fee on every payment (for example $9.15 on a $305.00 charge). No
+payment webhook carries it: Stripe records it on the charge's **balance
+transaction**. So after settling, `GatewayFeeService` asks Stripe for it:
+
+- `GET /v1/payment_intents/:id?expand[]=latest_charge.balance_transaction`, or
+  `GET /v1/charges/:id?expand[]=balance_transaction` for a `ch_` reference.
+- It books the fee as one finance ledger line: `GATEWAY_FEE`, `DEBIT`, posting key
+  `gateway-fee:<payment transaction id>`. So it is booked once per payment, however
+  many events or backfill runs ask.
+- The amount is in the **charge currency**, so margin stays in one currency. When
+  the Stripe account settles in another currency, the fee is converted with Stripe's
+  own `exchange_rate` on the balance transaction. The line's description keeps the
+  original amount, currency and rate, and the `txn_…` id.
+- Stripe sometimes works the fee out a moment after the payment succeeds. Then the
+  first attempt finds nothing, and `charge.updated` (sent when the balance transaction
+  appears) books it.
+- A failure to reach Stripe is logged and never fails the webhook: the order is
+  already paid. The backfill picks it up.
+
+Reports count fees **only from `GATEWAY_FEE` lines**: the revenue summary
+(`GET /admin/finance/revenue/summary`) and the dashboard's gateway fees. The sale
+line's `gatewayFee` column is no longer read, because older rows and the old seed
+set it as well as a `GATEWAY_FEE` line, which counted the fee twice.
+
+**Backfill.** Payments settled before this fix have no fee. Book them with:
+
+```text
+pnpm jobs:backfill-gateway-fees            # dry run: asks Stripe, lists fees, writes nothing
+pnpm jobs:backfill-gateway-fees --apply    # books them
+```
+
+It walks every settled Stripe payment with no fee booked, and is safe to run again.
+It needs the same Stripe key as the server.
 
 ## Running with or without a gateway adapter
 

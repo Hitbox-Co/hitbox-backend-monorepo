@@ -29,7 +29,9 @@
     "db:link-admin": "pnpm --filter @hitbox/database db:link-admin",
     "db:report:role-scopes": "pnpm --filter @hitbox/database db:report:role-scopes",
     "jobs:checkout-sweep": "pnpm --filter ./apps/backend jobs:checkout-sweep",
-    "jobs:royalty-quarterly-payout": "pnpm --filter ./apps/backend jobs:royalty-quarterly-payout"
+    "jobs:royalty-quarterly-payout": "pnpm --filter ./apps/backend jobs:royalty-quarterly-payout",
+    "jobs:backfill-gateway-fees": "pnpm --filter ./apps/backend jobs:backfill-gateway-fees",
+    "jobs:backfill-cost-of-goods": "pnpm --filter ./apps/backend jobs:backfill-cost-of-goods"
   },
   "keywords": [],
   "author": "",

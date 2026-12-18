@@ -38,6 +38,16 @@ export class FinanceLedgerRepository {
         }
     }
 
+    /** Which of these posting keys exist already. */
+    async existingPostingKeys(keys: string[]): Promise<Set<string>> {
+        if (keys.length === 0) return new Set();
+        const rows = await this.prisma.financeLedgerEntry.findMany({
+            where: { postingKey: { in: keys } },
+            select: { postingKey: true },
+        });
+        return new Set(rows.map((row) => row.postingKey!).filter(Boolean));
+    }
+
     async listEntries(
         query: ListFinanceEntriesQuery & {
             scopeFilter: Prisma.FinanceLedgerEntryWhereInput;

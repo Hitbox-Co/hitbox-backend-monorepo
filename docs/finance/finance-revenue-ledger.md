@@ -46,6 +46,51 @@ the platform's own side of the books (revenue, cost, gateway fees, chargebacks,
 royalty expense, payouts), which is what makes `GET /admin/finance/revenue-summary`
 answerable without re-deriving margin from the catalog on every request.
 
+### What one settled sale books
+
+The $305.00 Black Card 5 order (cost $100 to make, Stripe fee $9.15, royalty
+35% of net):
+
+| Line | Direction | Amount | Booked by | Posting key |
+| --- | --- | --- | --- | --- |
+| `SALE_REVENUE` | CREDIT | 305.00 | payments, at settlement | `sale:<paymentTransactionId>` |
+| `COST_OF_GOODS` | DEBIT | 100.00 | finance, on `payments.payment.succeeded` | `cogs:<orderId>` |
+| `GATEWAY_FEE` | DEBIT | 9.15 | payments, once Stripe reports the fee | `gateway-fee:<paymentTransactionId>` |
+| `ROYALTY_EXPENSE` | DEBIT | 70.00 | finance, with the royalty accrual | `royalty-expense:<entryId>` |
+
+Margin = 305.00 − 100.00 − 9.15 − 70.00 = **125.85**.
+
+### Cost of goods
+
+When a sale settles, finance books what its items cost to make as one
+`COST_OF_GOODS` debit per order. The cost is the catalog's `costOfGoods` on the
+drop's price for the order's market (and variant), times the quantity, summed
+over the order's lines. Every part of a box counts at its own drop's cost. It is
+the same figure, from the same port (`IOrderRevenueSource.findOrderRevenue`), that
+the royalty's net-profit basis uses, so the books and the artist's share agree.
+
+- Booked once per order (posting key `cogs:<orderId>`). A failure is logged and
+  never fails the payment webhook.
+- An order whose drop has **no cost** for that market books none, and a warning is
+  logged. Set the cost on the drop's price, then run the backfill.
+- The cost is read when the sale settles. A later change to the catalog cost does
+  not rewrite it.
+- A refund does not reverse it. Whether a returned item's cost comes back depends
+  on whether it can be sold again, and that is not modelled yet.
+
+Reports count cost **only from `COST_OF_GOODS` lines**: the revenue summary and
+the dashboard. The sale line's `costOfGoods` column is no longer read, because the
+old seed set it as well as a `COST_OF_GOODS` line, which counted cost twice.
+
+**Backfill.** Live sales settled before this fix booked no cost. Book them with:
+
+```text
+pnpm jobs:backfill-cost-of-goods            # dry run: lists the costs, writes nothing
+pnpm jobs:backfill-cost-of-goods --apply    # books them
+```
+
+It walks every settled order with no cost booked, and is safe to run again.
+
 ## What changed on `royalty_ledger_entry`, and why
 
 The pre-existing model held `orderId`, `ruleId`, `amount`, `currency`,

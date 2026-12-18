@@ -42,6 +42,7 @@ import { DisputeService } from './service/dispute.service';
 import { GatewayConfigService } from './service/gateway-config.service';
 import { PaymentService } from './service/payment.service';
 import { RefundService } from './service/refund.service';
+import { GatewayFeeService } from './service/gateway-fee.service';
 import { WebhookService } from './service/webhook.service';
 
 /** Structural guard — the shape of `requirePermission`, not an import. */
@@ -138,6 +139,8 @@ export interface PaymentsModule {
      * so their royalty is not paid out until the return is settled.
      */
     openReturns: OpenReturnsAdapter;
+    /** Books Stripe's processing fees; `backfill` is for the one-off job. */
+    gatewayFees: GatewayFeeService;
 }
 
 export function createPaymentsModule(deps: PaymentsModuleDeps): PaymentsModule {
@@ -206,6 +209,15 @@ export function createPaymentsModule(deps: PaymentsModuleDeps): PaymentsModule {
         logger,
     });
 
+    const gatewayFeeService = new GatewayFeeService({
+        payments: paymentRepo,
+        gatewayConfigs: gatewayConfigRepo,
+        orders: deps.orders,
+        finance: deps.finance,
+        gateway: deps.gateway,
+        logger,
+    });
+
     const webhookService = deps.webhookSigningSecret
         ? new WebhookService({
             webhooks: webhookRepo,
@@ -213,6 +225,7 @@ export function createPaymentsModule(deps: PaymentsModuleDeps): PaymentsModule {
             paymentService,
             refunds: refundService,
             disputes: disputeService,
+            fees: gatewayFeeService,
             signingSecret: deps.webhookSigningSecret,
             toleranceSeconds: deps.webhookToleranceSeconds ?? 300,
             logger,
@@ -238,6 +251,7 @@ export function createPaymentsModule(deps: PaymentsModuleDeps): PaymentsModule {
 
     return {
         openReturns: new OpenReturnsAdapter(refundRepo, deps.orders),
+        gatewayFees: gatewayFeeService,
         createBuyerRouter(requireAuth) {
             const router = Router();
             router.use(requireAuth);

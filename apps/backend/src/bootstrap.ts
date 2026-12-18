@@ -75,6 +75,16 @@ export interface Bootstrapped {
      */
     runQuarterlyPayouts(input?: { quarter?: string; dryRun?: boolean; catchUpFrom?: Date | null }): ReturnType<FinanceModule['quarterly']['run']>;
     /**
+     * Books Stripe's processing fee for every settled payment that has none yet
+     * (scripts/backfill-gateway-fees.ts). `dryRun` asks Stripe, writes nothing.
+     */
+    backfillGatewayFees(input: { dryRun: boolean }): ReturnType<PaymentsModule['gatewayFees']['backfill']>;
+    /**
+     * Books cost of goods for every settled order that has none yet
+     * (scripts/backfill-cost-of-goods.ts). `dryRun` writes nothing.
+     */
+    backfillCostOfGoods(input: { dryRun: boolean }): ReturnType<FinanceModule['costOfGoods']['backfillCostOfGoods']>;
+    /**
      * Subscribes the authorization cache to cross-instance invalidation
      * broadcasts. Until this runs, each process still caches locally but only
      * learns about another instance's revoke when its short L1 TTL lapses.
@@ -1025,6 +1035,8 @@ export function bootstrap(): Bootstrapped {
         /** The quarterly artist payout run: catch-up accrual, then the quarter's batches. */
         runQuarterlyPayouts: (input?: { quarter?: string; dryRun?: boolean; catchUpFrom?: Date | null }) =>
             financeModule.quarterly.run(input),
+        backfillGatewayFees: (input: { dryRun: boolean }) => paymentsModule.gatewayFees.backfill(input),
+        backfillCostOfGoods: (input: { dryRun: boolean }) => financeModule.costOfGoods.backfillCostOfGoods(input),
         startCaches: () => accessControlModule.startCache(),
         stopCaches: () => accessControlModule.stopCache(),
     };

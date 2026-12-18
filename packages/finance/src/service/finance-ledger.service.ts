@@ -11,6 +11,7 @@ import {
 import type { FinanceAccess } from '../domain/finance-access';
 import { FinanceScope, requireManage } from '../domain/finance-access';
 import type { IFinanceAuditRecorder } from '../domain/interfaces/audit-recorder.port';
+import type { IOrderRevenueSource } from '../domain/interfaces/order-revenue.interface';
 import {
     adjustmentScope,
     financeEntryScope,
@@ -39,7 +40,27 @@ export interface FinanceLedgerServiceDeps {
     eventBus: IEventBus;
     audit: IFinanceAuditRecorder;
     logger: Logger;
+    /** The sale's cost, for booking cost of goods. Optional for tests that do not book it. */
+    orderRevenue?: IOrderRevenueSource;
 }
+
+/**
+ * - POSTED: booked now (or, on a dry run, would be).
+ * - ALREADY_POSTED: booked before.
+ * - NO_COST: the catalog has no cost for this sale's market (or for one of its lines).
+ * - NOT_SETTLED: the order is missing or not paid.
+ */
+export type CostOfGoodsOutcome = 'POSTED' | 'ALREADY_POSTED' | 'NO_COST' | 'NOT_SETTLED';
+
+export interface CostOfGoodsResult {
+    orderId: string;
+    outcome: CostOfGoodsOutcome;
+    amount: string | null;
+    currency: string | null;
+}
+
+/** Order statuses that mean the money was taken. */
+const SETTLED_STATUSES = new Set(['PAID', 'PROCESSING', 'SHIPPED', 'DELIVERED']);
 
 /**
  * Reads over both ledgers, manual corrections, and the postings other modules
@@ -307,8 +328,12 @@ export class FinanceLedgerService {
             switch (row.category) {
                 case 'SALE_REVENUE':
                     bucket.grossRevenue = bucket.grossRevenue.plus(row.amount);
-                    bucket.costOfGoods = bucket.costOfGoods.plus(row.costOfGoods);
-                    bucket.gatewayFees = bucket.gatewayFees.plus(row.gatewayFee);
+                    // Cost and fees are counted from their own COST_OF_GOODS and
+                    // GATEWAY_FEE lines only, never from the sale line's columns,
+                    // which older rows and the old seed also set (counting twice).
+                    // Fees are counted from GATEWAY_FEE entries only (one per
+                    // payment, booked once Stripe reports it), never from the
+                    // sale line's `gatewayFee` column, or they would count twice.
                     break;
                 case 'COST_OF_GOODS':
                     bucket.costOfGoods = bucket.costOfGoods.plus(row.amount);
@@ -391,6 +416,113 @@ export class FinanceLedgerService {
             createdAt: new Date(),
         });
         return { posted: entry !== null, entryId: entry?.id ?? null };
+    }
+
+    /**
+     * Books what the payment provider kept for processing one payment (Stripe's
+     * fee), as its own GATEWAY_FEE debit. Separate from the sale line because
+     * the fee is only known once the provider has settled the charge, which can
+     * be after the sale was booked.
+     *
+     * Idempotent on the payment transaction: one fee per payment, however many
+     * times the webhook or the backfill asks.
+     */
+    async postGatewayFee(input: {
+        orderId: string;
+        paymentTransactionId: string;
+        amount: string;
+        currency: string;
+        description?: string;
+    }): Promise<{ posted: boolean; entryId: string | null }> {
+        const entry = await this.deps.financeLedger.post({
+            id: randomUUID(),
+            orderId: input.orderId,
+            entryType: 'ORIGINAL',
+            direction: 'DEBIT',
+            category: 'GATEWAY_FEE',
+            amount: new Prisma.Decimal(input.amount),
+            currency: input.currency as never,
+            postingKey: gatewayFeeKey(input.paymentTransactionId),
+            description: input.description ?? 'Payment processing fee',
+            createdAt: new Date(),
+        });
+        return { posted: entry !== null, entryId: entry?.id ?? null };
+    }
+
+    /**
+     * Books what the items in one settled order cost to make, as a
+     * COST_OF_GOODS debit. Runs when the sale settles, next to the royalty.
+     *
+     * The cost is the catalog's `costOfGoods` for the order's market (and
+     * variant), times the quantity, summed over the lines: the same figure the
+     * royalty's net-profit basis uses, from the same port. Idempotent on the
+     * order (`cogs:<orderId>`, the key the seed uses too).
+     */
+    async bookCostOfGoods(orderId: string, options: { dryRun?: boolean } = {}): Promise<CostOfGoodsResult> {
+        const none = (outcome: CostOfGoodsOutcome, amount: string | null = null, currency: string | null = null): CostOfGoodsResult =>
+            ({ orderId, outcome, amount, currency });
+        if (!this.deps.orderRevenue) return none('NOT_SETTLED');
+
+        const key = costOfGoodsKey(orderId);
+        if ((await this.deps.financeLedger.existingPostingKeys([key])).has(key)) return none('ALREADY_POSTED');
+
+        const order = await this.deps.orderRevenue.findOrderRevenue(orderId);
+        if (!order || !SETTLED_STATUSES.has(order.status)) return none('NOT_SETTLED');
+        if (order.costOfGoods === null) {
+            this.deps.logger.warn(
+                { orderId, productId: order.productId, marketId: order.marketId },
+                'no cost of goods in the catalog for this sale — none booked',
+            );
+            return none('NO_COST', null, order.currency);
+        }
+        const amount = new Prisma.Decimal(order.costOfGoods);
+        if (amount.isZero()) return none('NO_COST', '0.00', order.currency);
+        if (options.dryRun) return none('POSTED', amount.toFixed(2), order.currency);
+
+        const entry = await this.deps.financeLedger.post({
+            id: randomUUID(),
+            orderId,
+            entryType: 'ORIGINAL',
+            direction: 'DEBIT',
+            category: 'COST_OF_GOODS',
+            amount,
+            currency: order.currency as never,
+            costOfGoods: amount,
+            postingKey: key,
+            description: `Cost of goods: ${order.quantity} unit(s) at the catalog cost for this market`,
+            createdAt: new Date(),
+        });
+        return none(entry ? 'POSTED' : 'ALREADY_POSTED', amount.toFixed(2), order.currency);
+    }
+
+    /**
+     * Books cost of goods for every settled order that has none.
+     * `dryRun` works the amounts out and writes nothing.
+     */
+    async backfillCostOfGoods(input: { dryRun: boolean; pageSize?: number; now?: Date }): Promise<CostOfGoodsResult[]> {
+        if (!this.deps.orderRevenue) return [];
+        const take = input.pageSize ?? 100;
+        const to = input.now ?? new Date();
+        const results: CostOfGoodsResult[] = [];
+        let afterId: string | null = null;
+        for (;;) {
+            const ids = await this.deps.orderRevenue.listSettledOrderIds({ from: null, to, afterId, take });
+            if (ids.length === 0) break;
+            const booked = await this.deps.financeLedger.existingPostingKeys(ids.map(costOfGoodsKey));
+            for (const id of ids) {
+                if (booked.has(costOfGoodsKey(id))) continue;
+                results.push(await this.bookCostOfGoods(id, { dryRun: input.dryRun }));
+            }
+            afterId = ids[ids.length - 1]!;
+            if (ids.length < take) break;
+        }
+        return results;
+    }
+
+    /** Of these payment transactions, the ones whose fee is already booked. */
+    async gatewayFeesPosted(paymentTransactionIds: string[]): Promise<Set<string>> {
+        const keys = await this.deps.financeLedger.existingPostingKeys(paymentTransactionIds.map(gatewayFeeKey));
+        return new Set(paymentTransactionIds.filter((id) => keys.has(gatewayFeeKey(id))));
     }
 
     /** Books a refund against the order that earned the revenue. */
@@ -576,4 +708,14 @@ export class FinanceLedgerService {
             createdAt: row.createdAt.toISOString(),
         };
     }
+}
+
+/** The posting key of a payment's processing fee: one per payment transaction. */
+function gatewayFeeKey(paymentTransactionId: string): string {
+    return `gateway-fee:${paymentTransactionId}`;
+}
+
+/** The posting key of an order's cost of goods: one per order. */
+function costOfGoodsKey(orderId: string): string {
+    return `cogs:${orderId}`;
 }
