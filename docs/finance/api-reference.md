@@ -334,6 +334,52 @@ calculation says is owed is a different power from running the calculation.
 It reverses **that one entry**, not the order's — so a mis-calculated split on a
 three-way deal can be fixed without cancelling the other two payees' earnings.
 
+A reversed sale is **not** accrued again: the sale counts as handled, so a refunded
+unit never earns twice. To correct a sale priced by the wrong rule, use re-price.
+
+### Re-pricing a sale
+
+`POST /admin/finance/royalty-entries/:entryId/reprice` · same gate as reverse:
+`payment-royalty:manage:global` on the route, **`payment-royalty:override:global`**
+in the controller.
+
+```jsonc
+{ "reason": "priced by another drop's rule", "dryRun": true }  // dryRun defaults to false
+```
+
+It re-prices the **sold unit** behind the entry with the rule in force for its sale,
+as rules resolve today. In one transaction:
+
+1. Every live sale entry on that unit is reversed with reason `RULE_CORRECTION`. Usually that is
+   one entry; a split rule has one per payee. An entry already paid or in a payout batch is not
+   reversed: a negative entry is deducted from the payee's next payout instead, as for a late return.
+2. The new rule's entries are accrued with the sale's own dates, so the 30-day return window
+   (`eligibleAt`) is the same as before.
+
+The platform ledger gets the expense reversal and the new expense, and both steps are audited.
+
+```jsonc
+// → { "data": {
+//   "dryRun": false, "orderId": "…", "orderLineUnitId": "…", "skuId": "…",
+//   "from": [ { "entryId": "…", "ruleId": "…", "payeeType": "ARTIST", "payeeId": "…",
+//               "basis": "GROSS_REVENUE", "percentage": "45.000", "amount": "135.00",
+//               "currency": "USD", "status": "ACCRUED" } ],
+//   "to":   [ { "entryId": "…", "ruleId": "…", "payeeType": "ARTIST", "payeeId": "…",
+//               "basis": "NET_PROFIT", "percentage": "35.000", "amount": "70.00",
+//               "currency": "USD", "status": "ACCRUED" } ],
+//   "reversedEntryIds": [ "…" ], "clawbackEntryIds": [], "adjustmentIds": [ "…" ],
+//   "createdEntryIds": [ "…" ] } }
+// With dryRun: true, nothing is written, every id list is empty, and to[].entryId is null.
+```
+
+| Error | HTTP | When |
+| --- | --- | --- |
+| `FINANCE_REPRICE_UNCHANGED` | 409 | The sale is already priced by the right rule, with the same payees and amounts. |
+| `FINANCE_ALREADY_REVERSED` | 409 | The entry was reversed already; re-price a live entry on the same unit. Also returned if the sale changed during the re-price. |
+| `FINANCE_INVALID_TRANSITION` | 409 | The entry is an adjustment, not a sale accrual. |
+| `FINANCE_NOT_ACCRUABLE` | 409 | The order is no longer settled, or the unit was refunded. |
+| `FINANCE_NO_RULE` | 400 | No rule is in force for the sale. Nothing is changed. |
+
 ### Payouts — `/admin/finance/payouts`
 
 | Method | Path | Capability |

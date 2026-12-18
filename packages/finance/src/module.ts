@@ -223,6 +223,12 @@ export function createFinanceModule(deps: FinanceModuleDeps): FinanceModule {
                 manage,
                 controller.reverseEntry,
             );
+            router.post(
+                '/royalty-entries/:entryId/reprice',
+                // Same gate as reverse: `manage` here, `override` in the controller.
+                manage,
+                controller.repriceEntry,
+            );
 
             // Balances & payouts
             router.get('/balances', read, controller.balances);

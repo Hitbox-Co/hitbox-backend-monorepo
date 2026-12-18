@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@hitbox/database';
-import type { PrismaClient } from '@hitbox/database';
+import type { PrismaClient, RoyaltyRule } from '@hitbox/database';
 import { AppError } from '@hitbox/shared';
 import type { IEventBus } from '@hitbox/shared';
 import type { Logger } from 'pino';
@@ -11,7 +11,7 @@ import {
     ROYALTY_RETURN_WINDOW_DAYS,
 } from '../constants/finance.constant';
 import type { IFinanceAuditRecorder } from '../domain/interfaces/audit-recorder.port';
-import type { IOrderRevenueSource } from '../domain/interfaces/order-revenue.interface';
+import type { IOrderRevenueSource, SoldUnitRevenue } from '../domain/interfaces/order-revenue.interface';
 import {
     accrualKeyFor,
     calculateRoyalty,
@@ -19,6 +19,7 @@ import {
     reversalKeyFor,
     splitsOf,
 } from '../domain/royalty-calculation';
+import type { RoyaltySplit } from '../domain/royalty-calculation';
 import type { FinanceLedgerRepository } from '../repository/finance-ledger.repository';
 import type {
     RoyaltyEntryRow,
@@ -79,6 +80,43 @@ export interface ReversalResult {
     adjustmentIds: string[];
 }
 
+/** One posting, before or after a re-price. Money as strings with two decimals. */
+export interface RepricePosting {
+    /** Null for a posting a dry run would create. */
+    entryId: string | null;
+    ruleId: string;
+    payeeType: 'ARTIST' | 'ORGANIZATION';
+    payeeId: string;
+    basis: string;
+    percentage: string | null;
+    amount: string;
+    currency: string;
+    status: string;
+}
+
+export interface RepriceResult {
+    dryRun: boolean;
+    orderId: string;
+    orderLineUnitId: string | null;
+    skuId: string | null;
+    /** The live postings on the unit, which a re-price reverses. */
+    from: RepricePosting[];
+    /** What the rule in force for this sale gives today. */
+    to: RepricePosting[];
+    reversedEntryIds: string[];
+    /** Already paid or in a batch: deducted from the next payout instead of reversed. */
+    clawbackEntryIds: string[];
+    adjustmentIds: string[];
+    createdEntryIds: string[];
+}
+
+/** One payee's share of one unit, worked out but not yet written. */
+interface PlannedPosting {
+    split: RoyaltySplit;
+    payeeId: string;
+    calculation: ReturnType<typeof calculateRoyalty>;
+}
+
 const DAY_MS = 86_400_000;
 
 /**
@@ -136,13 +174,14 @@ export class RoyaltyAccrualService {
             }
 
             const saleAt = new Date(unit.saleAt);
-            const candidates = await this.deps.rules.findCandidates({
+            const sale = {
                 productId: unit.productId,
                 collectionId: unit.collectionId,
                 artistId: unit.artistId,
                 organizationId: unit.organizationId,
-            });
-            const rule = resolveRule(candidates, saleAt);
+            };
+            const candidates = await this.deps.rules.findCandidates(sale);
+            const rule = resolveRule(candidates, saleAt, sale);
             if (!rule) {
                 // Loud, because it is a configuration hole rather than a normal
                 // outcome: somebody sold a product nobody is being paid for.
@@ -155,25 +194,9 @@ export class RoyaltyAccrualService {
             sawRule = true;
 
             const unitKey = unit.orderLineUnitId ?? `order:${unit.orderId}:sku:${unit.skuId ?? 'none'}`;
-            const splits = splitsOf(rule, unit.artistId);
-            const grossRevenue = new Prisma.Decimal(unit.grossRevenue);
-            const costOfGoods = unit.costOfGoods ? new Prisma.Decimal(unit.costOfGoods) : null;
             const eligibleAt = new Date(saleAt.getTime() + ROYALTY_RETURN_WINDOW_DAYS * DAY_MS);
 
-            for (const split of splits) {
-                const payeeId = split.artistId ?? split.organizationId;
-                if (!payeeId) continue;
-
-                const calculation = calculateRoyalty({
-                    grossRevenue,
-                    costOfGoods,
-                    basis: rule.basis,
-                    percentage: split.percentage,
-                });
-
-                // A zero accrual is not worth a row: it adds nothing to any
-                // balance and makes every statement longer.
-                if (calculation.amount.isZero()) continue;
+            for (const { split, payeeId, calculation } of this.plan(unit, rule)) {
 
                 const entryId = randomUUID();
                 const entry = await this.deps.ledger.createEntry({
@@ -358,125 +381,141 @@ export class RoyaltyAccrualService {
         correlationId: string,
         result: ReversalResult,
     ): Promise<void> {
+        await this.deps.prisma.$transaction((tx) =>
+            this.reverseWithin(tx, entry, input, correlationId, result),
+        );
+    }
+
+    /**
+     * The body of one reversal, inside a transaction the caller owns, so a
+     * re-price can reverse and re-accrue in one commit. False when there was
+     * nothing to do: already reversed, or its deduction already posted.
+     */
+    private async reverseWithin(
+        tx: Prisma.TransactionClient,
+        entry: RoyaltyEntryRow,
+        input: ReversalInput,
+        correlationId: string,
+        result: ReversalResult,
+    ): Promise<boolean> {
         const now = new Date();
         // Paid, or already committed to a batch: deduct from the next payout.
         const late = entry.status === 'PAID' || entry.status === 'PENDING_PAYOUT';
-        await this.deps.prisma.$transaction(async (tx) => {
-                let resultingEntryId: string | null = null;
+        let resultingEntryId: string | null = null;
 
-                if (late) {
-                    const clawbackId = randomUUID();
-                    const posted = await this.deps.ledger.createEntry(
-                        {
-                            id: clawbackId,
-                            orderId: entry.orderId,
-                            ruleId: entry.ruleId,
-                            skuId: entry.skuId,
-                            claimId: entry.claimId,
-                            orderLineUnitId: entry.orderLineUnitId,
-                            accrualKey: reversalKeyFor(entry.id),
-                            payeeType: entry.payeeType,
-                            payeeArtistId: entry.payeeArtistId,
-                            payeeOrganizationId: entry.payeeOrganizationId,
-                            basis: entry.basis,
-                            percentage: entry.percentage,
-                            grossRevenue: entry.grossRevenue,
-                            costOfGoods: entry.costOfGoods,
-                            netProfit: entry.netProfit,
-                            amount: entry.amount.negated(),
-                            currency: entry.currency,
-                            entryType: 'ADJUSTMENT',
-                            status: 'ACCRUED',
-                            adjustsEntryId: entry.id,
-                            accruedAt: now,
-                            saleAt: entry.saleAt,
-                            // Payable at once: it lands in the next quarterly payout.
-                            eligibleAt: now,
-                            createdAt: now,
-                        },
-                        tx,
-                    );
-                    // Null means this reversal was already posted — the unique
-                    // reversal key caught a retry. Nothing more to do.
-                    if (!posted) return;
-                    resultingEntryId = posted.id;
-                    result.clawbackEntryIds.push(posted.id);
-                } else {
-                    const changed = await this.deps.ledger.markReversed(entry.id, tx);
-                    if (changed === 0) return;
-                    result.reversedEntryIds.push(entry.id);
-                }
+        if (late) {
+            const clawbackId = randomUUID();
+            const posted = await this.deps.ledger.createEntry(
+                {
+                    id: clawbackId,
+                    orderId: entry.orderId,
+                    ruleId: entry.ruleId,
+                    skuId: entry.skuId,
+                    claimId: entry.claimId,
+                    orderLineUnitId: entry.orderLineUnitId,
+                    accrualKey: reversalKeyFor(entry.id),
+                    payeeType: entry.payeeType,
+                    payeeArtistId: entry.payeeArtistId,
+                    payeeOrganizationId: entry.payeeOrganizationId,
+                    basis: entry.basis,
+                    percentage: entry.percentage,
+                    grossRevenue: entry.grossRevenue,
+                    costOfGoods: entry.costOfGoods,
+                    netProfit: entry.netProfit,
+                    amount: entry.amount.negated(),
+                    currency: entry.currency,
+                    entryType: 'ADJUSTMENT',
+                    status: 'ACCRUED',
+                    adjustsEntryId: entry.id,
+                    accruedAt: now,
+                    saleAt: entry.saleAt,
+                    // Payable at once: it lands in the next quarterly payout.
+                    eligibleAt: now,
+                    createdAt: now,
+                },
+                tx,
+            );
+            // Null means this reversal was already posted — the unique
+            // reversal key caught a retry. Nothing more to do.
+            if (!posted) return false;
+            resultingEntryId = posted.id;
+            result.clawbackEntryIds.push(posted.id);
+        } else {
+            const changed = await this.deps.ledger.markReversed(entry.id, tx);
+            if (changed === 0) return false;
+            result.reversedEntryIds.push(entry.id);
+        }
 
-                const adjustment = await this.deps.financeLedger.createAdjustment(
-                    {
-                        id: randomUUID(),
-                        targetType: 'ROYALTY_LEDGER_ENTRY',
-                        targetId: entry.id,
-                        orderId: entry.orderId,
-                        amountAdjustment: entry.amount.negated(),
-                        currency: entry.currency,
-                        reasonCode: input.reasonCode,
-                        reason: input.reason,
-                        actorId: input.actorId,
-                        refundRequestId: input.refundRequestId ?? null,
-                        disputeCaseId: input.disputeCaseId ?? null,
-                        resultingEntryId,
-                        metadata: {
-                            originalStatus: entry.status,
-                            path: late ? 'NEXT_PAYOUT_DEDUCTION' : 'REVERSAL',
-                        } as Prisma.InputJsonValue,
-                        createdAt: now,
-                    },
-                    tx,
-                );
-                result.adjustmentIds.push(adjustment.id);
+        const adjustment = await this.deps.financeLedger.createAdjustment(
+            {
+                id: randomUUID(),
+                targetType: 'ROYALTY_LEDGER_ENTRY',
+                targetId: entry.id,
+                orderId: entry.orderId,
+                amountAdjustment: entry.amount.negated(),
+                currency: entry.currency,
+                reasonCode: input.reasonCode,
+                reason: input.reason,
+                actorId: input.actorId,
+                refundRequestId: input.refundRequestId ?? null,
+                disputeCaseId: input.disputeCaseId ?? null,
+                resultingEntryId,
+                metadata: {
+                    originalStatus: entry.status,
+                    path: late ? 'NEXT_PAYOUT_DEDUCTION' : 'REVERSAL',
+                } as Prisma.InputJsonValue,
+                createdAt: now,
+            },
+            tx,
+        );
+        result.adjustmentIds.push(adjustment.id);
 
-                // The expense comes back off the platform's books too, so
-                // margin reporting does not keep counting a royalty nobody
-                // will be paid.
-                await this.deps.financeLedger.post(
-                    {
-                        id: randomUUID(),
-                        orderId: entry.orderId,
-                        entryType: 'ADJUSTMENT',
-                        direction: 'CREDIT',
-                        category: 'ROYALTY_EXPENSE',
-                        amount: entry.amount.negated(),
-                        currency: entry.currency,
-                        adjustsEntryId: entry.id,
-                        postingKey: `royalty-expense-reversal:${entry.id}`,
-                        description: `Royalty reversed: ${input.reason}`,
-                        createdAt: now,
-                    },
-                    tx,
-                );
+        // The expense comes back off the platform's books too, so
+        // margin reporting does not keep counting a royalty nobody
+        // will be paid.
+        await this.deps.financeLedger.post(
+            {
+                id: randomUUID(),
+                orderId: entry.orderId,
+                entryType: 'ADJUSTMENT',
+                direction: 'CREDIT',
+                category: 'ROYALTY_EXPENSE',
+                amount: entry.amount.negated(),
+                currency: entry.currency,
+                adjustsEntryId: entry.id,
+                postingKey: `royalty-expense-reversal:${entry.id}`,
+                description: `Royalty reversed: ${input.reason}`,
+                createdAt: now,
+            },
+            tx,
+        );
 
-                await this.deps.audit.record(
-                    {
-                        eventType: FINANCE_AUDIT_EVENTS.ROYALTY_OVERRIDE,
-                        actor: input.actorId
-                            ? { type: 'HITBOX_EMPLOYEE', id: input.actorId }
-                            : { type: 'SYSTEM', id: null },
-                        result: 'SUCCESS',
-                        resource: { type: 'RoyaltyLedgerEntry', id: entry.id },
-                        beforeState: {
-                            status: entry.status,
-                            amount: entry.amount.toString(),
-                        },
-                        afterState: {
-                            status: late
-                                ? `${entry.status} (deducted from next payout)`
-                                : 'REVERSED',
-                            adjustmentId: adjustment.id,
-                            clawbackEntryId: resultingEntryId,
-                            reasonCode: input.reasonCode,
-                            reason: input.reason,
-                        },
-                        correlationId,
-                    },
-                    { tx },
-                );
-        });
+        await this.deps.audit.record(
+            {
+                eventType: FINANCE_AUDIT_EVENTS.ROYALTY_OVERRIDE,
+                actor: input.actorId
+                    ? { type: 'HITBOX_EMPLOYEE', id: input.actorId }
+                    : { type: 'SYSTEM', id: null },
+                result: 'SUCCESS',
+                resource: { type: 'RoyaltyLedgerEntry', id: entry.id },
+                beforeState: {
+                    status: entry.status,
+                    amount: entry.amount.toString(),
+                },
+                afterState: {
+                    status: late
+                        ? `${entry.status} (deducted from next payout)`
+                        : 'REVERSED',
+                    adjustmentId: adjustment.id,
+                    clawbackEntryId: resultingEntryId,
+                    reasonCode: input.reasonCode,
+                    reason: input.reason,
+                },
+                correlationId,
+            },
+            { tx },
+        );
+        return true;
     }
 
     /**
@@ -538,5 +577,303 @@ export class RoyaltyAccrualService {
             reasonCode: input.reasonCode,
         });
         return result;
+    }
+
+    /**
+     * Re-price one sold unit with the rule in force for its sale, as the rule
+     * resolver works today. For correcting an accrual priced by the wrong rule,
+     * such as the drop-rule-for-another-drop bug fixed in `ruleMatchesSale`.
+     *
+     * Acts on the whole unit, not only the entry named: a rule with a split
+     * writes one entry per payee, and the new rule may have other payees. In
+     * one transaction it reverses every live original entry on the unit
+     * (reason RULE_CORRECTION; one already paid or in a batch gets a deduction
+     * from the next payout instead) and accrues the new ones. The sale date,
+     * the return window (`eligibleAt`) and the revenue are the sale's own, so
+     * the new entries are exactly what accrual at the sale would have written.
+     *
+     * `dryRun` returns the before and after without writing anything.
+     */
+    async repriceEntry(input: {
+        entry: RoyaltyEntryRow;
+        reason: string;
+        actorId: string;
+        dryRun?: boolean;
+        now?: Date;
+    }): Promise<RepriceResult> {
+        const { entry } = input;
+        if (entry.entryType !== 'ORIGINAL') {
+            throw AppError.conflict(
+                'Only a sale accrual can be re-priced; this entry is an adjustment.',
+                FINANCE_ERROR_CODES.INVALID_TRANSITION,
+            );
+        }
+        if (entry.status === 'REVERSED' || (await this.deps.ledger.findByAccrualKey(reversalKeyFor(entry.id)))) {
+            throw AppError.conflict(
+                'This entry has already been reversed; re-price a live entry on the same unit.',
+                FINANCE_ERROR_CODES.ALREADY_REVERSED,
+            );
+        }
+
+        const sameUnit = (row: { orderLineUnitId: string | null; skuId: string | null }): boolean =>
+            entry.orderLineUnitId !== null
+                ? row.orderLineUnitId === entry.orderLineUnitId
+                : entry.skuId !== null && row.skuId === entry.skuId;
+
+        const unit = (await this.deps.orderRevenue.findAccruableUnitsForOrder(entry.orderId)).find(sameUnit);
+        if (!unit) {
+            throw AppError.conflict(
+                'The sale behind this entry is no longer settled, or the unit was refunded.',
+                FINANCE_ERROR_CODES.NOT_ACCRUABLE,
+            );
+        }
+
+        const live: RoyaltyEntryRow[] = [];
+        for (const row of await this.deps.ledger.findByOrder(entry.orderId)) {
+            if (row.entryType !== 'ORIGINAL' || row.status === 'REVERSED' || !sameUnit(row)) continue;
+            if (await this.deps.ledger.findByAccrualKey(reversalKeyFor(row.id))) continue;
+            live.push(row);
+        }
+
+        const saleAt = new Date(unit.saleAt);
+        const sale = {
+            productId: unit.productId,
+            collectionId: unit.collectionId,
+            artistId: unit.artistId,
+            organizationId: unit.organizationId,
+        };
+        const rule = resolveRule(await this.deps.rules.findCandidates(sale), saleAt, sale);
+        if (!rule) {
+            throw AppError.badRequest(
+                'No royalty rule is in force for this sale, so there is nothing to re-price it with.',
+                FINANCE_ERROR_CODES.NO_RULE,
+            );
+        }
+        const planned = this.plan(unit, rule);
+
+        const from: RepricePosting[] = live.map((row) => ({
+            entryId: row.id,
+            ruleId: row.ruleId,
+            payeeType: row.payeeType,
+            payeeId: (row.payeeArtistId ?? row.payeeOrganizationId)!,
+            basis: row.basis,
+            percentage: row.percentage?.toFixed(3) ?? null,
+            amount: row.amount.toFixed(2),
+            currency: row.currency,
+            status: row.status,
+        }));
+        const to: RepricePosting[] = planned.map((p) => ({
+            entryId: null,
+            ruleId: rule.id,
+            payeeType: p.split.payeeType,
+            payeeId: p.payeeId,
+            basis: rule.basis,
+            percentage: p.split.percentage.toFixed(3),
+            amount: p.calculation.amount.toFixed(2),
+            currency: unit.currency,
+            status: 'ACCRUED',
+        }));
+
+        const signature = (rows: RepricePosting[]): string =>
+            rows.map((r) => `${r.ruleId}|${r.payeeId}|${r.amount}`).sort().join(',');
+        if (signature(from) === signature(to)) {
+            throw AppError.conflict(
+                'This sale is already priced by the rule in force for it; nothing to re-price.',
+                FINANCE_ERROR_CODES.REPRICE_UNCHANGED,
+                { ruleId: rule.id },
+            );
+        }
+
+        const result: RepriceResult = {
+            dryRun: input.dryRun === true,
+            orderId: entry.orderId,
+            orderLineUnitId: unit.orderLineUnitId,
+            skuId: unit.skuId,
+            from,
+            to,
+            reversedEntryIds: [],
+            clawbackEntryIds: [],
+            adjustmentIds: [],
+            createdEntryIds: [],
+        };
+        if (input.dryRun) return result;
+
+        const unitKey = unit.orderLineUnitId ?? `order:${unit.orderId}:sku:${unit.skuId ?? 'none'}`;
+        // The usual accrual key, unless this unit was priced by this rule
+        // before (re-pricing back to an earlier rule): then a suffix keeps it
+        // unique. Checked up front, since a unique violation would abort the
+        // transaction rather than return null.
+        const keys: string[] = [];
+        for (const p of planned) {
+            const key = accrualKeyFor(unitKey, rule.id, p.payeeId);
+            keys.push((await this.deps.ledger.findByAccrualKey(key)) ? `${key}:reprice:${entry.id}` : key);
+        }
+
+        const correlationId = randomUUID();
+        const now = input.now ?? new Date();
+        const eligibleAt = new Date(saleAt.getTime() + ROYALTY_RETURN_WINDOW_DAYS * DAY_MS);
+        const reversal: ReversalResult = { reversedEntryIds: [], clawbackEntryIds: [], adjustmentIds: [] };
+
+        await this.deps.prisma.$transaction(async (tx) => {
+            for (const row of live) {
+                const done = await this.reverseWithin(
+                    tx,
+                    row,
+                    {
+                        orderId: row.orderId,
+                        reason: input.reason,
+                        reasonCode: 'RULE_CORRECTION',
+                        actorId: input.actorId,
+                        correlationId,
+                    },
+                    correlationId,
+                    reversal,
+                );
+                if (!done) {
+                    // Someone reversed it between our read and now. Writing the
+                    // new entries anyway would pay this unit twice.
+                    throw AppError.conflict(
+                        'This sale changed while it was being re-priced; try again.',
+                        FINANCE_ERROR_CODES.ALREADY_REVERSED,
+                        { entryId: row.id },
+                    );
+                }
+            }
+
+            for (const [i, p] of planned.entries()) {
+                const created = await this.deps.ledger.createEntry(
+                    {
+                        id: randomUUID(),
+                        orderId: unit.orderId,
+                        ruleId: rule.id,
+                        skuId: unit.skuId,
+                        claimId: null,
+                        orderLineUnitId: unit.orderLineUnitId,
+                        accrualKey: keys[i]!,
+                        payeeType: p.split.payeeType,
+                        payeeArtistId: p.split.artistId,
+                        payeeOrganizationId: p.split.organizationId,
+                        basis: rule.basis,
+                        percentage: p.split.percentage,
+                        grossRevenue: p.calculation.grossRevenue,
+                        costOfGoods: p.calculation.costOfGoods,
+                        netProfit: p.calculation.netProfit,
+                        amount: p.calculation.amount,
+                        currency: unit.currency as never,
+                        entryType: 'ORIGINAL',
+                        status: 'ACCRUED',
+                        accruedAt: saleAt,
+                        saleAt,
+                        eligibleAt,
+                        createdAt: now,
+                    },
+                    tx,
+                );
+                if (!created) {
+                    throw AppError.conflict(
+                        'This sale changed while it was being re-priced; try again.',
+                        FINANCE_ERROR_CODES.INVALID_TRANSITION,
+                    );
+                }
+                result.createdEntryIds.push(created.id);
+
+                await this.deps.financeLedger.post(
+                    {
+                        id: randomUUID(),
+                        orderId: unit.orderId,
+                        entryType: 'ORIGINAL',
+                        direction: 'DEBIT',
+                        category: 'ROYALTY_EXPENSE',
+                        amount: p.calculation.amount,
+                        currency: unit.currency as never,
+                        postingKey: `royalty-expense:${created.id}`,
+                        description: `Royalty re-priced to ${p.split.payeeType.toLowerCase()} ${p.payeeId}`,
+                        createdAt: now,
+                    },
+                    tx,
+                );
+
+                await this.deps.audit.record(
+                    {
+                        eventType: FINANCE_AUDIT_EVENTS.ROYALTY_ACCRUE,
+                        actor: { type: 'HITBOX_EMPLOYEE', id: input.actorId },
+                        result: 'SUCCESS',
+                        organizationId: unit.organizationId,
+                        resource: { type: 'RoyaltyLedgerEntry', id: created.id },
+                        afterState: {
+                            orderId: unit.orderId,
+                            orderLineUnitId: unit.orderLineUnitId,
+                            ruleId: rule.id,
+                            payeeId: p.payeeId,
+                            basis: rule.basis,
+                            percentage: p.split.percentage.toString(),
+                            grossRevenue: p.calculation.grossRevenue.toString(),
+                            costOfGoods: p.calculation.costOfGoods.toString(),
+                            netProfit: p.calculation.netProfit.toString(),
+                            amount: p.calculation.amount.toString(),
+                            currency: unit.currency,
+                            saleAt: saleAt.toISOString(),
+                            eligibleAt: eligibleAt.toISOString(),
+                            repricedFrom: live.map((row) => row.id),
+                            reason: input.reason,
+                        },
+                        correlationId,
+                    },
+                    { tx },
+                );
+            }
+        });
+
+        result.reversedEntryIds = reversal.reversedEntryIds;
+        result.clawbackEntryIds = reversal.clawbackEntryIds;
+        result.adjustmentIds = reversal.adjustmentIds;
+        result.to = result.to.map((posting, i) => ({ ...posting, entryId: result.createdEntryIds[i] ?? null }));
+
+        await this.deps.eventBus.publish(FINANCE_EVENTS.ROYALTY_REVERSED, {
+            orderId: entry.orderId,
+            reversedEntryIds: reversal.reversedEntryIds,
+            clawbackEntryIds: reversal.clawbackEntryIds,
+            reasonCode: 'RULE_CORRECTION',
+        });
+        if (result.createdEntryIds.length > 0) {
+            await this.deps.eventBus.publish(FINANCE_EVENTS.ROYALTY_ACCRUED, {
+                orderId: entry.orderId,
+                entries: result.to.map((posting) => ({
+                    id: posting.entryId!,
+                    amount: posting.amount,
+                    currency: posting.currency,
+                    payeeId: posting.payeeId,
+                })),
+            });
+        }
+        this.deps.logger.info(
+            { orderId: entry.orderId, reversed: live.length, created: result.createdEntryIds.length, ruleId: rule.id },
+            'royalty re-priced',
+        );
+        return result;
+    }
+
+    /**
+     * Each payee's share of one sold unit under one rule. Payees without an id
+     * and zero amounts are left out: a zero accrual adds nothing to any
+     * balance and makes every statement longer.
+     */
+    private plan(unit: SoldUnitRevenue, rule: RoyaltyRule): PlannedPosting[] {
+        const grossRevenue = new Prisma.Decimal(unit.grossRevenue);
+        const costOfGoods = unit.costOfGoods ? new Prisma.Decimal(unit.costOfGoods) : null;
+        const planned: PlannedPosting[] = [];
+        for (const split of splitsOf(rule, unit.artistId)) {
+            const payeeId = split.artistId ?? split.organizationId;
+            if (!payeeId) continue;
+            const calculation = calculateRoyalty({
+                grossRevenue,
+                costOfGoods,
+                basis: rule.basis,
+                percentage: split.percentage,
+            });
+            if (calculation.amount.isZero()) continue;
+            planned.push({ split, payeeId, calculation });
+        }
+        return planned;
     }
 }

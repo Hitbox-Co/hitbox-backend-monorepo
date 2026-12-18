@@ -71,6 +71,7 @@ export {
     accrualKeyFor,
     calculateRoyalty,
     resolveRule,
+    ruleMatchesSale,
     reversalKeyFor,
     splitsOf,
     toMoney,
@@ -94,6 +95,8 @@ export type {
     AccrualResult,
     ReversalInput,
     ReversalResult,
+    RepricePosting,
+    RepriceResult,
 } from './service/royalty-accrual.service';
 export { RoyaltyPayoutService } from './service/royalty-payout.service';
 export { FinanceLedgerService } from './service/finance-ledger.service';
@@ -112,6 +115,7 @@ export {
     listRoyaltyEntriesQuerySchema,
     listRoyaltyRulesQuerySchema,
     revenueSummaryQuerySchema,
+    repriceRoyaltyEntrySchema,
     reverseRoyaltyEntrySchema,
     schedulePayoutsSchema,
 } from './dto/finance.dto';

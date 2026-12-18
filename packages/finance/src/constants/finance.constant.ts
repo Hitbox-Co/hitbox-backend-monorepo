@@ -19,6 +19,8 @@ export const FINANCE_ERROR_CODES = {
     ALREADY_REVERSED: 'FINANCE_ALREADY_REVERSED',
     /** A payout quarter label that is not `YYYY-Qn`, or a quarter that has not ended. */
     INVALID_PERIOD: 'FINANCE_INVALID_PERIOD',
+    /** Re-pricing would post exactly what is already posted: same rule, payees and amounts. */
+    REPRICE_UNCHANGED: 'FINANCE_REPRICE_UNCHANGED',
 } as const;
 
 // ── Capabilities ────────────────────────────────────────────────────────────

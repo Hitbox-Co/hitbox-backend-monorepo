@@ -53,8 +53,12 @@ Finance subscribes to that event (`packages/finance/src/module.ts`) and calls
    back on a refund are left out.
 2. A unit that already has an original entry is skipped. That covers a redelivered event, the quarterly
    catch-up, a unit accrued at the claim before the change, and a unit a return already cancelled.
-3. `resolveRule(rules, saleAt)`: most specific first (**product → collection → artist →
-   organization**), using the rule in force **at the sale**.
+3. `resolveRule(rules, saleAt, sale)`: most specific first (**product → collection → artist →
+   organization**), using the rule in force **at the sale**. A rule only counts when **every** scope
+   field it sets matches the sale (`ruleMatchesSale`). A drop rule that also carries the drop's
+   artist and organization therefore applies to that drop only, never to the artist's other drops.
+   Entries priced wrongly before this check existed can be corrected with
+   [re-price](api-reference.md#re-pricing-a-sale).
 4. `calculateRoyalty`:
 
    ```text

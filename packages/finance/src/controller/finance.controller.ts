@@ -15,6 +15,7 @@ import {
     listRoyaltyEntriesQuerySchema,
     listRoyaltyRulesQuerySchema,
     revenueSummaryQuerySchema,
+    repriceRoyaltyEntrySchema,
     reverseRoyaltyEntrySchema,
     schedulePayoutsSchema,
 } from '../dto/finance.dto';
@@ -111,6 +112,30 @@ export class FinanceController {
                 reason: dto.reason,
                 reasonCode: dto.reasonCode,
                 actorId: access.userId,
+            }),
+        });
+    });
+
+    /**
+     * Re-price one sold unit with the rule in force for its sale: reverses its
+     * live entries and accrues the right ones, in one transaction. Same power
+     * as a reversal (`payment-royalty:override`), since it cancels postings.
+     */
+    repriceEntry: RequestHandler = asyncHandler(async (req, res) => {
+        const dto = repriceRoyaltyEntrySchema.parse(req.body);
+        const access = await this.deps.resolveAccess(req);
+        requireOverride(access, 're-price a royalty posting');
+
+        const entry = await this.deps.ledger.requireEntryInScope(
+            req.params.entryId as string,
+            access,
+        );
+        res.json({
+            data: await this.deps.accrual.repriceEntry({
+                entry,
+                reason: dto.reason,
+                actorId: access.userId,
+                dryRun: dto.dryRun,
             }),
         });
     });

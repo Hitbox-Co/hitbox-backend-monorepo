@@ -130,6 +130,13 @@ export const reverseRoyaltyEntrySchema = z.object({
 });
 export type ReverseRoyaltyEntryDto = z.infer<typeof reverseRoyaltyEntrySchema>;
 
+/** POST /royalty-entries/:entryId/reprice. `dryRun` shows the before and after and writes nothing. */
+export const repriceRoyaltyEntrySchema = z.object({
+    reason: z.string().min(1).max(500),
+    dryRun: z.boolean().default(false),
+}).strict();
+export type RepriceRoyaltyEntryDto = z.infer<typeof repriceRoyaltyEntrySchema>;
+
 // ── Payouts ─────────────────────────────────────────────────────────────────
 
 export const listPayoutsQuerySchema = z.object({

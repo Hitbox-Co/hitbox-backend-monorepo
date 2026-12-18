@@ -104,8 +104,27 @@ export interface ScopedRule {
     effectiveTo: Date | null;
 }
 
+/** The sale a rule is resolved for: the values the four scope columns are matched against. */
+export type RuleSaleScope = Record<RuleScopeColumn, string | null>;
+
+/**
+ * True when every scope column the rule sets equals the sale's value.
+ *
+ * A rule pinned to a product may also carry that product's artist and
+ * organization (the admin form fills them in). Those extra columns narrow the
+ * rule, they never widen it: a rule for the Tee must not apply to another drop
+ * by the same artist just because its `artistId` matches.
+ */
+export function ruleMatchesSale(rule: ScopedRule, sale: RuleSaleScope): boolean {
+    return RULE_SCOPE_ORDER.every((column) => rule[column] === null || rule[column] === sale[column]);
+}
+
 /**
  * Which rule applies to one sale, given every rule that could.
+ *
+ * Only rules that match the sale on every scope column they set are
+ * considered (`ruleMatchesSale`); the candidate query ORs the columns, so it
+ * also returns rules that merely share the artist or organization.
  *
  * Most-specific-first: a rule pinned to the product beats one pinned to the
  * collection, which beats the artist's default, which beats the organization's.
@@ -115,9 +134,10 @@ export interface ScopedRule {
  *
  * `at` is the moment the accrual is *for* (the sale), not now.
  */
-export function resolveRule<T extends ScopedRule>(rules: readonly T[], at: Date): T | null {
+export function resolveRule<T extends ScopedRule>(rules: readonly T[], at: Date, sale: RuleSaleScope): T | null {
     const applicable = rules.filter(
         (rule) =>
+            ruleMatchesSale(rule, sale) &&
             rule.effectiveFrom.getTime() <= at.getTime() &&
             (rule.effectiveTo === null || rule.effectiveTo.getTime() > at.getTime()),
     );

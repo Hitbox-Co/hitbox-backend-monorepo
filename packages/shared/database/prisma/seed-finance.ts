@@ -438,7 +438,12 @@ export async function seedFinanceDemo(): Promise<FinanceSeedSummary> {
                 (rule.artistId !== null && rule.artistId === drop.artistId) ||
                 (rule.organizationId !== null && rule.organizationId === drop.organizationId),
         );
-        const rule = resolveRule(candidates, claim.claimedAt);
+        const rule = resolveRule(candidates, claim.claimedAt, {
+            productId: drop.id,
+            collectionId: drop.collectionId ?? null,
+            artistId: drop.artistId,
+            organizationId: drop.organizationId ?? null,
+        });
         if (!rule) continue;
 
         const grossRevenue = order.amount;

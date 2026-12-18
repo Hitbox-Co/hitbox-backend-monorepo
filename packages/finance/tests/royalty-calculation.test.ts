@@ -4,6 +4,7 @@ import {
     accrualKeyFor,
     calculateRoyalty,
     resolveRule,
+    ruleMatchesSale,
     splitsOf,
 } from '../src/domain/royalty-calculation';
 
@@ -125,6 +126,8 @@ describe('resolveRule', () => {
         effectiveTo: null as Date | null,
     };
     const at = new Date('2026-06-01');
+    /** The sale being resolved: drop p1, in collection c1, by artist a1, of organization o1. */
+    const sale = { productId: 'p1', collectionId: 'c1', artistId: 'a1', organizationId: 'o1' };
 
     it('prefers the product rule over collection, artist and organization', () => {
         const winner = resolveRule(
@@ -135,6 +138,7 @@ describe('resolveRule', () => {
                 { ...base, id: 'product', productId: 'p1' },
             ],
             at,
+            sale,
         );
         expect(winner?.id).toBe('product');
     });
@@ -146,6 +150,7 @@ describe('resolveRule', () => {
                 { ...base, id: 'artist', artistId: 'a1' },
             ],
             at,
+            sale,
         );
         expect(winner?.id).toBe('artist');
     });
@@ -171,14 +176,44 @@ describe('resolveRule', () => {
             },
         ];
 
-        expect(resolveRule(rules, new Date('2026-02-01'))?.id).toBe('old');
-        expect(resolveRule(rules, new Date('2026-06-01'))?.id).toBe('new');
+        expect(resolveRule(rules, new Date('2026-02-01'), sale)?.id).toBe('old');
+        expect(resolveRule(rules, new Date('2026-06-01'), sale)?.id).toBe('new');
     });
 
     it('returns null when no rule is in force yet', () => {
         expect(
-            resolveRule([{ ...base, id: 'future', artistId: 'a1', effectiveFrom: new Date('2027-01-01') }], at),
+            resolveRule([{ ...base, id: 'future', artistId: 'a1', effectiveFrom: new Date('2027-01-01') }], at, sale),
         ).toBeNull();
+    });
+
+    /**
+     * Regression: a drop rule that also carries the drop's artist and
+     * organization (as the admin form saves it) must not price another drop by
+     * the same artist. Seen on dev: Black Card 5 accrued at the Tee's 45% of
+     * gross instead of the artist's 35% of net.
+     */
+    it('a drop rule never applies to another drop by the same artist', () => {
+        const rules = [
+            { ...base, id: 'artist-default', artistId: 'a1', organizationId: 'o1' },
+            { ...base, id: 'tee-only', productId: 'tee', artistId: 'a1', organizationId: 'o1' },
+        ];
+        expect(resolveRule(rules, at, sale)?.id).toBe('artist-default');
+        expect(resolveRule(rules, at, { ...sale, productId: 'tee' })?.id).toBe('tee-only');
+    });
+
+    it('ignores a rule whose extra columns do not match the sale', () => {
+        const rules = [
+            { ...base, id: 'org-default', organizationId: 'o1' },
+            { ...base, id: 'other-artist-in-org', artistId: 'a2', organizationId: 'o1' },
+            { ...base, id: 'other-collection', collectionId: 'c2', artistId: 'a1' },
+        ];
+        expect(resolveRule(rules, at, sale)?.id).toBe('org-default');
+    });
+
+    it('ruleMatchesSale: every set column must equal the sale', () => {
+        expect(ruleMatchesSale({ ...base, id: 'x', productId: 'p1', artistId: 'a1' }, sale)).toBe(true);
+        expect(ruleMatchesSale({ ...base, id: 'x', productId: 'p2', artistId: 'a1' }, sale)).toBe(false);
+        expect(ruleMatchesSale({ ...base, id: 'platform' }, sale)).toBe(true);
     });
 
     it('breaks a tie at the same scope by the later effectiveFrom', () => {
@@ -188,6 +223,7 @@ describe('resolveRule', () => {
                 { ...base, id: 'newer', artistId: 'a1', effectiveFrom: new Date('2026-05-01') },
             ],
             at,
+            sale,
         );
         expect(winner?.id).toBe('newer');
     });
