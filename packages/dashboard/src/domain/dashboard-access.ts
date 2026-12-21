@@ -239,6 +239,40 @@ export function requireSection(
 }
 
 /**
+ * Does the caller see this resource at FULL visibility?
+ *
+ * False for a masked reader — today `drop:read:masked` (the Content Manager),
+ * which reaches every drop's catalog record but none of its sales, stock,
+ * supplier or pricing data — and for a PUBLIC (storefront) grant. Answered
+ * from the resolved grant, never a role name. docs/authorization/masked-drop-read.md.
+ */
+export function seesFull(
+    view: DashboardAccess,
+    resource: (typeof DASHBOARD_RESOURCES)[number],
+): boolean {
+    return accessFor(view, resource)?.visibility === Visibility.FULL;
+}
+
+/**
+ * Like `requireSection`, for sub-endpoints whose whole payload is data a
+ * masked reader must not see (demand signals, supply batches): 403 unless the
+ * caller holds the resource at FULL visibility.
+ */
+export function requireFullSection(
+    view: DashboardAccess,
+    resource: (typeof DASHBOARD_RESOURCES)[number],
+): ResourceAccess {
+    const resolved = requireSection(view, resource);
+    if (resolved.visibility !== Visibility.FULL) {
+        throw AppError.forbidden(
+            'You do not have permission to view this resource.',
+            DASHBOARD_ERROR_CODES.FORBIDDEN,
+        );
+    }
+    return resolved;
+}
+
+/**
  * Is the caller claim-blind for data read through `resource`?
  *
  * An artist (any `brand-artist-record:*:own` grant, no `:global` grant on the

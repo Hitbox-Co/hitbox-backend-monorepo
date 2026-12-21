@@ -90,6 +90,17 @@ export const PRODUCTS_ERROR_CODES = {
 export const PRODUCT_READ_CAPABILITY = 'drop:read' as const;
 
 /**
+ * The visibility a `drop:read` route asks for when its whole payload is
+ * commerce data — drop types, market prices (which carry costOfGoods, i.e.
+ * margin). `drop:read:masked` reaches every drop at MASKED visibility and is
+ * refused here with 403; full grants (`:global`, and `drop:manage:*` within
+ * their reach) pass unchanged. A buyer's `drop:read:public` is below FULL and
+ * is refused too.
+ * docs/authorization/masked-drop-read.md.
+ */
+export const COMMERCE_READ_VISIBILITY = 'FULL' as const;
+
+/**
  * Catalog administration. Paired with `globalOnly` at the router, which is how
  * "system admin only" is expressed without inventing a resource: an org-scoped
  * `drop:manage:organization` holder manages their own drops elsewhere, not the

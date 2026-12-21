@@ -18,6 +18,7 @@ import {
  */
 
 const APP = 'https://app.hitboxcollectibles.com';
+const CONSOLE = 'https://console.hitboxcollectibles.com';
 const EVIL = 'https://evil.example.com';
 const LOCAL = 'http://localhost:3000';
 
@@ -69,9 +70,9 @@ describe('CORS with the default (production) allow-list', () => {
     after(() => server.close());
 
     it('reflects an allowed origin', async () => {
-        const res = await send(base, 'GET', '/api/v1/ping', { Origin: APP });
+        const res = await send(base, 'GET', '/api/v1/ping', { Origin: CONSOLE });
         assert.equal(res.status, 200);
-        assert.equal(res.headers['access-control-allow-origin'], APP);
+        assert.equal(res.headers['access-control-allow-origin'], CONSOLE);
         assert.match(String(res.headers['vary']), /Origin/);
     });
 
@@ -83,7 +84,7 @@ describe('CORS with the default (production) allow-list', () => {
     });
 
     it('sends no CORS headers to a disallowed origin', async () => {
-        for (const origin of [EVIL, 'http://app.hitboxcollectibles.com', 'https://app.hitboxcollectibles.com.evil.io', 'null']) {
+        for (const origin of [EVIL, APP, 'http://app.hitboxcollectibles.com', 'https://app.hitboxcollectibles.com.evil.io', 'null']) {
             const res = await send(base, 'GET', '/api/v1/ping', { Origin: origin });
             assert.equal(res.headers['access-control-allow-origin'], undefined, origin);
             assert.equal(res.headers['access-control-allow-credentials'], undefined, origin);
@@ -92,9 +93,9 @@ describe('CORS with the default (production) allow-list', () => {
     });
 
     it('answers a preflight from an allowed origin with the methods and headers the app uses', async () => {
-        const res = await send(base, 'OPTIONS', '/api/v1/ping', preflight(APP));
+        const res = await send(base, 'OPTIONS', '/api/v1/ping', preflight(CONSOLE));
         assert.equal(res.status, 204);
-        assert.equal(res.headers['access-control-allow-origin'], APP);
+        assert.equal(res.headers['access-control-allow-origin'], CONSOLE);
         assert.match(String(res.headers['access-control-allow-methods']), /POST/);
         assert.match(String(res.headers['access-control-allow-methods']), /DELETE/);
         assert.match(String(res.headers['access-control-allow-headers']), /authorization/i);
@@ -137,7 +138,7 @@ describe('CORS with CORS_ALLOW_LOCALHOST=true', () => {
     });
 
     it('still allows the configured origins and still rejects others', async () => {
-        assert.equal((await send(base, 'GET', '/api/v1/ping', { Origin: APP })).headers['access-control-allow-origin'], APP);
+        assert.equal((await send(base, 'GET', '/api/v1/ping', { Origin: CONSOLE })).headers['access-control-allow-origin'], CONSOLE);
         for (const origin of [EVIL, 'https://localhost:3000', 'http://localhost.evil.io']) {
             const res = await send(base, 'GET', '/api/v1/ping', { Origin: origin });
             assert.equal(res.headers['access-control-allow-origin'], undefined, origin);
@@ -146,14 +147,14 @@ describe('CORS with CORS_ALLOW_LOCALHOST=true', () => {
 });
 
 describe('resolveCorsConfig', () => {
-    it('defaults to the three production origins', () => {
+    it('defaults to the two production origins: the apex and the console', () => {
         const config = resolveCorsConfig({});
         assert.deepEqual([...config.allowedOrigins].sort(), [...DEFAULT_CORS_ALLOWED_ORIGINS].sort());
         assert.equal(config.allowLocalhost, false);
     });
 
     it('treats a blank CORS_ALLOWED_ORIGINS as unset', () => {
-        assert.equal(resolveCorsConfig({ CORS_ALLOWED_ORIGINS: '  ' }).allowedOrigins.size, 3);
+        assert.equal(resolveCorsConfig({ CORS_ALLOWED_ORIGINS: '  ' }).allowedOrigins.size, 2);
     });
 
     it('reads a comma-separated list, trimming spaces and trailing slashes', () => {

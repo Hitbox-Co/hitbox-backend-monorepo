@@ -78,7 +78,12 @@ export class ProductController {
                     skuLimit: query.skuLimit,
                     claimedStatus: query.claimedStatus,
                 },
-                buildProductDetailAccess(principal.permissions),
+                // The guard records the grant it matched: a masked drop reader
+                // gets the record without its commerce data.
+                buildProductDetailAccess(
+                    principal.permissions,
+                    (req as Request & { authz?: { visibility?: string } }).authz?.visibility,
+                ),
             ),
         });
     });

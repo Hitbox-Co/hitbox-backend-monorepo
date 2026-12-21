@@ -115,7 +115,7 @@ const EXPECTED: Record<string, string[]> = {
         'assets-documents-upload:manage:global',
         'collectible-instance:update:global',
         'content-unlock:manage:global',
-        'drop:read:global',
+        'drop:read:masked',
         'general-location:read:masked',
     ],
     HITBOX_ORDER_MANAGER: [

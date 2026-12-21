@@ -426,6 +426,16 @@ public and read-only.
 > refused with 400 `PRODUCTS_FILTER_NOT_ALLOWED`. Staff and brand admins see the
 > shape above. See [admin-api-reference.md](admin-api-reference.md).
 
+> **Masked drop readers (`drop:read:masked`, the Content Manager) get no commerce
+> data.** The record omits `complianceStatus`, `purchaseLimit`,
+> `oddsDisclosureRef`, `price` and `boxes`. `performance` omits `orders`,
+> `ordersByStatus`, `revenue`, `wishlists`, `resaleActive`, `reservedHeld` and
+> `reservedCommitted`. Omitted means the key is absent, never `null`.
+> `totalSupply` and `performance.skuTotal` stay, because exclusive content picks
+> units by serial 1…`totalSupply`. `GET /admin/products/:id/prices` is refused
+> with 403 `AUTHZ_FORBIDDEN`. See
+> [masked-drop-read.md](../authorization/masked-drop-read.md).
+
 **The six performance counts are read together in one round trip**, not six
 sequential queries, because they must agree with each other. A page that
 fetches inventory and sales separately can render "500 minted, 620 sold" while

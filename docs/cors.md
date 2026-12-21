@@ -14,10 +14,12 @@ CORS is a browser rule, not authentication: it stops other websites' pages from 
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CORS_ALLOWED_ORIGINS` | `https://hitboxcollectibles.com,https://console.hitboxcollectibles.com,https://app.hitboxcollectibles.com` | Comma-separated exact origins: scheme + host + optional port, no path. Trailing `/` is ignored. Setting it **replaces** the defaults. `*` is rejected. |
+| `CORS_ALLOWED_ORIGINS` | `https://hitboxcollectibles.com,https://console.hitboxcollectibles.com` | Comma-separated exact origins: scheme + host + optional port, no path. Trailing `/` is ignored. Setting it **replaces** the defaults. `*` is rejected. |
 | `CORS_ALLOW_LOCALHOST` | unset | The literal `true` also allows `http://localhost:<any port>`, `http://127.0.0.1:<port>` and `http://[::1]:<port>`. The backend refuses to start with it when `NODE_ENV=production`. |
 
 An invalid entry stops the backend at boot with a message naming the entry.
+
+`app.hitboxcollectibles.com` is not on the default list. It is the React Native Android app, which sends no `Origin` header, so CORS never applies to it. If a web page is ever served from that host and calls the API from a browser, add `https://app.hitboxcollectibles.com` to `CORS_ALLOWED_ORIGINS`.
 
 Typical local setups (in the root `.env` / `.env.local`):
 
@@ -26,7 +28,7 @@ Typical local setups (in the root `.env` / `.env.local`):
 CORS_ALLOW_LOCALHOST=true
 
 # Or list localhost explicitly instead of allowing every port
-# CORS_ALLOWED_ORIGINS=https://app.hitboxcollectibles.com,http://localhost:3000
+# CORS_ALLOWED_ORIGINS=https://console.hitboxcollectibles.com,http://localhost:3000
 ```
 
 Leave `CORS_ALLOW_LOCALHOST` unset (and keep localhost out of `CORS_ALLOWED_ORIGINS`) to check the restriction: then only the listed origins work.
@@ -38,17 +40,20 @@ Leave `CORS_ALLOW_LOCALHOST` unset (and keep localhost out of `CORS_ALLOWED_ORIG
 curl sends whatever `Origin` you give it. Start the backend (`pnpm --filter backend dev`) with localhost off, then:
 
 ```powershell
-# Allowed: the response carries Access-Control-Allow-Origin: https://app.hitboxcollectibles.com
-curl.exe -i -H "Origin: https://app.hitboxcollectibles.com" http://localhost:8080/api/v1/health
+# Allowed: the response carries Access-Control-Allow-Origin: https://console.hitboxcollectibles.com
+curl.exe -i -H "Origin: https://console.hitboxcollectibles.com" http://localhost:8080/api/v1/health
 
 # Disallowed: no Access-Control-Allow-Origin header in the response
 curl.exe -i -H "Origin: https://evil.example.com" http://localhost:8080/api/v1/health
 
 # Preflight, allowed: 204 with Access-Control-Allow-Methods / -Headers
-curl.exe -i -X OPTIONS -H "Origin: https://app.hitboxcollectibles.com" -H "Access-Control-Request-Method: POST" -H "Access-Control-Request-Headers: authorization,idempotency-key" http://localhost:8080/api/v1/health
+curl.exe -i -X OPTIONS -H "Origin: https://console.hitboxcollectibles.com" -H "Access-Control-Request-Method: POST" -H "Access-Control-Request-Headers: authorization,idempotency-key" http://localhost:8080/api/v1/health
 
 # Preflight, disallowed: 403
 curl.exe -i -X OPTIONS -H "Origin: https://evil.example.com" -H "Access-Control-Request-Method: POST" http://localhost:8080/api/v1/health
+
+# app.hitboxcollectibles.com is not on the default list: no Access-Control-Allow-Origin
+curl.exe -i -H "Origin: https://app.hitboxcollectibles.com" http://localhost:8080/api/v1/health
 
 # localhost while CORS_ALLOW_LOCALHOST is unset: no Access-Control-Allow-Origin
 curl.exe -i -H "Origin: http://localhost:3000" http://localhost:8080/api/v1/health
@@ -58,19 +63,19 @@ curl.exe -i -H "Origin: http://localhost:3000" http://localhost:8080/api/v1/heal
 
 ### With a real browser (hosts file)
 
-To see the browser enforce it, serve the frontend from a host name that looks like the app's:
+To see the browser enforce it, serve the frontend from a host name that looks like the console's:
 
 1. Map the name to your machine. As administrator, add this line to `C:\Windows\System32\drivers\etc\hosts` (`/etc/hosts` on macOS/Linux):
    ```
-   127.0.0.1  app.hitboxcollectibles.com
+   127.0.0.1  console.hitboxcollectibles.com
    ```
-   While this line is there, that browser reaches **your machine**, not the real app. Remove it when you are done.
-2. Run the frontend dev server and open it at `http://app.hitboxcollectibles.com:<port>`. The browser then sends `Origin: http://app.hitboxcollectibles.com:<port>`: **http** and with a port, so it is not the same origin as the production `https://app.hitboxcollectibles.com`. Allow exactly that origin:
+   While this line is there, that browser reaches **your machine**, not the real console. Remove it when you are done.
+2. Run the frontend dev server and open it at `http://console.hitboxcollectibles.com:<port>`. The browser then sends `Origin: http://console.hitboxcollectibles.com:<port>`: **http** and with a port, so it is not the same origin as the production `https://console.hitboxcollectibles.com`. Allow exactly that origin:
    ```dotenv
-   CORS_ALLOWED_ORIGINS=http://app.hitboxcollectibles.com:3000
+   CORS_ALLOWED_ORIGINS=http://console.hitboxcollectibles.com:3000
    # CORS_ALLOW_LOCALHOST unset
    ```
-3. Restart the backend. API calls from `http://app.hitboxcollectibles.com:3000` succeed.
+3. Restart the backend. API calls from `http://console.hitboxcollectibles.com:3000` succeed.
 4. Open the same frontend at `http://localhost:3000`. Its API calls now fail with a CORS error in the browser console. Set `CORS_ALLOW_LOCALHOST=true`, restart, and they work again.
 
 ### Automated tests

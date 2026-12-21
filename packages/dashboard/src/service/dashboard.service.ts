@@ -5,7 +5,9 @@ import {
     allows,
     buildAccess,
     claimBlindFor,
+    requireFullSection,
     requireSection,
+    seesFull,
 } from '../domain/dashboard-access';
 import type { DashboardAccess, DashboardPrincipal } from '../domain/dashboard-access';
 import { addMoney, money, subtractMoney, sumByCurrency } from '../domain/money';
@@ -185,7 +187,15 @@ export class DashboardService {
         }
 
         // ── Products ────────────────────────────────────────────────────────
-        if (allows(view, 'drop')) {
+        if (allows(view, 'drop') && !seesFull(view, 'drop')) {
+            // A masked drop reader (`drop:read:masked`) gets the catalog
+            // counts only: no per-status breakdown (the Draft / Submitted / In
+            // review chips) and no inventory, which is stock data.
+            // docs/authorization/masked-drop-read.md.
+            const products = await this.deps.repository.productCounts(period, orgIds);
+            response.products = { total: products.total, new: products.newProducts };
+            summary.totalProducts = products.total;
+        } else if (allows(view, 'drop')) {
             const products = await this.deps.repository.productCounts(period, orgIds);
             const inventory = await this.deps.repository.inventory(orgIds, INVENTORY_PREVIEW_LIMIT);
             response.products = {
@@ -485,7 +495,12 @@ export class DashboardService {
             skip: (query.page - 1) * query.limit,
             take: query.limit,
         });
-        return { page: query.page, limit: query.limit, total, items };
+        // A masked drop reader sees the row without its compliance status
+        // (absent, not null). docs/authorization/masked-drop-read.md.
+        const rows = seesFull(view, 'drop')
+            ? items
+            : items.map(({ complianceStatus: _complianceStatus, ...row }) => row);
+        return { page: query.page, limit: query.limit, total, items: rows };
     }
 
     async releaseApprovals(
@@ -552,7 +567,8 @@ export class DashboardService {
         query: DashboardQuery & { page: number; limit: number; vendorId?: string | undefined },
     ) {
         const { view } = this.prepare(principal, query);
-        requireSection(view, 'drop');
+        // Supplier/stock data: a masked drop reader (drop:read:masked) gets 403.
+        requireFullSection(view, 'drop');
         const result = await this.deps.repository.listSupplyBatches({
             vendorId: query.vendorId,
             skip: (query.page - 1) * query.limit,
@@ -611,7 +627,8 @@ export class DashboardService {
 
     async demandSignals(principal: DashboardPrincipal, query: DashboardQuery) {
         const { view } = this.prepare(principal, query);
-        requireSection(view, 'drop');
+        // Demand is commerce data: a masked drop reader (drop:read:masked) gets 403.
+        requireFullSection(view, 'drop');
         return this.deps.repository.demandSignals(view.organizationIds, INVENTORY_PREVIEW_LIMIT);
     }
 }

@@ -207,7 +207,7 @@ further data filter (`VendorDropAssignment`), not a permission. New resource:
 |---|---|---|
 | `HITBOX_SYSTEM_ADMIN` | 29 | Highest business privilege; only role that can create roles or grant globally |
 | `HITBOX_DROP_MANAGER` | 7 | Any brand's drops, nothing outside drops |
-| `HITBOX_CONTENT_MANAGER` | 6 | Exclusive content; age flag **masked** |
+| `HITBOX_CONTENT_MANAGER` | 6 | Exclusive content; age flag **masked**; drops **masked** (`drop:read:masked`: no sales, stock, supplier or pricing data, see [masked-drop-read.md](masked-drop-read.md)) |
 | `HITBOX_ORDER_MANAGER` | 5 | Any order; buyer PII **partially masked** |
 | `HITBOX_FINANCE_ADMIN` | 3 | Reads finance; **cannot** configure gateways or touch the royalty ledger |
 | `HITBOX_SUPPORT` | 5 | Buyer PII **fully masked**, no unmask path |
@@ -626,8 +626,9 @@ resource a compile error.
 - **`PermissionScope.GLOBAL`/`MASKED`/`MASKED_PARTIAL` are the intended masking levels** for
   D4-6/7/8. `general-location` tops out at `masked` for every role, including System Admin.
 - **Permissions marked "inferred" in the matrix are treated as confirmed** where a role obviously
-  needs them to function (e.g. Content Manager needing `drop:read:global` for context). They are
-  commented as such in `role-catalog.ts`.
+  needs them to function. They are commented as such in `role-catalog.ts`. (The Content Manager's
+  drop context was one of these, as `drop:read:global`. It is now `drop:read:masked`, see
+  [masked-drop-read.md](masked-drop-read.md).)
 - **`entityGroup` stays free-text** (`end_user` / `brand_artist` / `hitbox_seller_org`), validated
   by the DTO enum rather than a database enum, matching the existing column.
 

@@ -43,9 +43,9 @@ REDIS_URL=redis://localhost:6379          # or rediss://…@host:port for TLS
 # RATE_LIMIT_MAX=100
 # RATE_LIMIT_WINDOW_MS=60000
 
-# CORS — browser origins the API accepts (default: the three production
+# CORS — browser origins the API accepts (default: the two production
 # origins). Opt in to http://localhost:<port> for a local frontend. See docs/cors.md.
-# CORS_ALLOWED_ORIGINS=https://app.hitboxcollectibles.com
+# CORS_ALLOWED_ORIGINS=https://console.hitboxcollectibles.com
 # CORS_ALLOW_LOCALHOST=true
 ```
 

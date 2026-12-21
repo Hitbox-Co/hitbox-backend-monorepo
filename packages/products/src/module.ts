@@ -6,6 +6,7 @@ import type { IEventBus } from '@hitbox/shared';
 import type { IProductDiscovery } from '@hitbox/discover';
 import type { IListingCatalog } from '@hitbox/marketplace';
 import {
+    COMMERCE_READ_VISIBILITY,
     DROP_POINTS_CAPABILITY,
     DROP_TYPE_MANAGE_CAPABILITY,
     PRODUCT_READ_CAPABILITY,
@@ -111,6 +112,8 @@ export interface ProductsPermissionGuard {
                 | { organizationId?: string | null; ownerId?: string | null }
                 | Promise<{ organizationId?: string | null; ownerId?: string | null }>;
             globalOnly?: boolean;
+            /** Refuse a matching grant that reveals less than this (e.g. `drop:read:masked`). */
+            minVisibility?: 'PUBLIC' | 'MASKED' | 'PARTIAL' | 'FULL';
         },
     ): RequestHandler;
 }
@@ -184,8 +187,12 @@ export function createProductsModule(deps: ProductsModuleDeps): ProductsModule {
             router.use(requireAuth);
 
             // Reading is what every drop-creation screen does first, so it
-            // takes the same capability as reading a drop.
-            const read = guard.requirePermission(PRODUCT_READ_CAPABILITY);
+            // takes the same capability as reading a drop — at FULL
+            // visibility: a masked drop reader (`drop:read:masked`) creates no
+            // drops and is refused. docs/authorization/masked-drop-read.md.
+            const read = guard.requirePermission(PRODUCT_READ_CAPABILITY, {
+                minVisibility: COMMERCE_READ_VISIBILITY,
+            });
             // Changing a type changes the rules for every drop that uses it:
             // System Admin only.
             const manage = guard.requirePermission(DROP_TYPE_MANAGE_CAPABILITY, { globalOnly: true });
@@ -328,10 +335,15 @@ export function createProductsModule(deps: ProductsModuleDeps): ProductsModule {
             );
 
             // Market pricing. Reading takes the same capability as the detail
-            // screen; writing is catalog administration like any other edit.
+            // screen, but at FULL visibility: a price row carries costOfGoods,
+            // i.e. margin, so a masked drop reader is refused. Writing is
+            // catalog administration like any other edit.
             router.get(
                 '/:id/prices',
-                guard.requirePermission(PRODUCT_READ_CAPABILITY, { context: dropOrganization }),
+                guard.requirePermission(PRODUCT_READ_CAPABILITY, {
+                    context: dropOrganization,
+                    minVisibility: COMMERCE_READ_VISIBILITY,
+                }),
                 controller.listPrices,
             );
             router.put(

@@ -7,6 +7,7 @@ import {
     SUPPLY_METRICS_CAPABILITY,
     SUPPLY_MODULE,
     SUPPLY_READ_CAPABILITY,
+    SUPPLY_READ_OPTIONS,
     SUPPLY_TAG_READ_CAPABILITY,
     SUPPLY_WRITE_CAPABILITY,
     VENDOR_PORTAL_READ_CAPABILITY,
@@ -43,6 +44,8 @@ export interface SupplyPermissionGuard {
         options?: {
             context?: (req: Request) => unknown | Promise<unknown>;
             globalOnly?: boolean;
+            /** Refuse a matching grant that reveals less than this (e.g. `drop:read:masked`). */
+            minVisibility?: 'PUBLIC' | 'MASKED' | 'PARTIAL' | 'FULL';
         },
     ): RequestHandler;
 }
@@ -208,7 +211,7 @@ export function createSupplyModule(deps: SupplyModuleDeps): SupplyModule {
             // ── Vendors ─────────────────────────────────────────────────────
             router.get(
                 '/vendors',
-                deps.guard.requirePermission(SUPPLY_READ_CAPABILITY),
+                deps.guard.requirePermission(SUPPLY_READ_CAPABILITY, SUPPLY_READ_OPTIONS),
                 controller.listVendors,
             );
             router.post(
@@ -218,7 +221,7 @@ export function createSupplyModule(deps: SupplyModuleDeps): SupplyModule {
             );
             router.get(
                 '/vendors/:vendorId',
-                deps.guard.requirePermission(SUPPLY_READ_CAPABILITY),
+                deps.guard.requirePermission(SUPPLY_READ_CAPABILITY, SUPPLY_READ_OPTIONS),
                 controller.getVendor,
             );
             router.patch(
@@ -264,7 +267,7 @@ export function createSupplyModule(deps: SupplyModuleDeps): SupplyModule {
             // ── Consignments ────────────────────────────────────────────────
             router.get(
                 '/batches',
-                deps.guard.requirePermission(SUPPLY_READ_CAPABILITY),
+                deps.guard.requirePermission(SUPPLY_READ_CAPABILITY, SUPPLY_READ_OPTIONS),
                 controller.listBatches,
             );
             router.post(
@@ -274,7 +277,7 @@ export function createSupplyModule(deps: SupplyModuleDeps): SupplyModule {
             );
             router.get(
                 '/batches/:batchId',
-                deps.guard.requirePermission(SUPPLY_READ_CAPABILITY),
+                deps.guard.requirePermission(SUPPLY_READ_CAPABILITY, SUPPLY_READ_OPTIONS),
                 controller.getBatch,
             );
             // Correct a booking's variant lines while it is still open, instead of

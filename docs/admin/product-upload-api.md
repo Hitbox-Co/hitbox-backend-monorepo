@@ -279,8 +279,11 @@ you can; the column holds up to 10 digits and 2 decimal places.
 
 ### `GET /admin/products/:id/prices`
 
-Capability `drop:read`. Base prices first, then variant prices, each by market
-code.
+Capability `drop:read` at **FULL** visibility. A price row carries
+`costOfGoods`, i.e. margin, so a masked drop reader (`drop:read:masked`, the
+Content Manager) gets 403 `AUTHZ_FORBIDDEN`, as does a buyer's
+`drop:read:public` ([masked-drop-read.md](../authorization/masked-drop-read.md)).
+Base prices first, then variant prices, each by market code.
 
 ```json
 {

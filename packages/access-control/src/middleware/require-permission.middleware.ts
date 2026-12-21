@@ -3,6 +3,8 @@ import { PermissionScope } from '@hitbox/database';
 import { AppError } from '@hitbox/shared';
 import { ACCESS_CONTROL_ERROR_CODES } from '../constants/access-control.constant';
 import { parseCapability } from '../domain/permission-key';
+import { VISIBILITY_RANK } from '../domain/permission-catalog';
+import type { ScopeVisibility } from '../domain/permission-catalog';
 import type { AccessContext, AccessGrantDetail } from '../engine/authorization-engine';
 import { decide, effectivePermissionKeys } from '../engine/authorization-engine';
 import type {
@@ -43,6 +45,18 @@ export interface RequirePermissionOptions {
      * the Roles screen gets the same access without a code change.
      */
     globalOnly?: boolean;
+    /**
+     * Require the matching grant to reveal at least this much of the record.
+     *
+     * For routes whose whole payload is data a masked holder of the same
+     * capability must not see. The motivating case: `drop:read:masked` reaches
+     * every drop, like `drop:read:global`, but supplier, stock, demand and
+     * pricing routes ask for `FULL` and refuse it. Like `globalOnly` this is
+     * checked against the grant the engine picked — the most revealing one
+     * that reaches the record — so it stays a capability question, never a
+     * role name. Omit to accept any visibility.
+     */
+    minVisibility?: ScopeVisibility;
 }
 
 /** Attached to `req.authz` once a permission check has passed. */
@@ -75,6 +89,11 @@ export type PrincipalIdResolver = (req: Request) => string | undefined;
 export interface PermissionGuardDeps {
     grants: IPrincipalGrantsLookup;
     resolvePrincipalId: PrincipalIdResolver;
+}
+
+/** True when `actual` reveals at least as much as `required` (or nothing is required). */
+function meetsVisibility(actual: ScopeVisibility, required: ScopeVisibility | undefined): boolean {
+    return required === undefined || VISIBILITY_RANK[actual] >= VISIBILITY_RANK[required];
 }
 
 /**
@@ -169,6 +188,12 @@ export function createRequirePermission(deps: PermissionGuardDeps) {
                         ACCESS_CONTROL_ERROR_CODES.FORBIDDEN,
                     );
                 }
+                if (!meetsVisibility(detail.visibility, options.minVisibility)) {
+                    throw AppError.forbidden(
+                        'You do not have permission to perform this action',
+                        ACCESS_CONTROL_ERROR_CODES.FORBIDDEN,
+                    );
+                }
 
                 req.authz = { userId: principal.userId, capability, ...detail };
                 next();
@@ -230,6 +255,7 @@ export function createRequirePermission(deps: PermissionGuardDeps) {
                     // the first org-scoped match: another listed capability may
                     // still be held globally.
                     if (options.globalOnly && detail.scope !== PermissionScope.GLOBAL) continue;
+                    if (!meetsVisibility(detail.visibility, options.minVisibility)) continue;
 
                     req.authz = { userId: principal.userId, capability, ...detail };
                     next();

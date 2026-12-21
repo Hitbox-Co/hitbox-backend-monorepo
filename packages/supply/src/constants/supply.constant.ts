@@ -120,6 +120,16 @@ export const SUPPLY_ERROR_CODES = {
 export const SUPPLY_READ_CAPABILITY = 'drop:read' as const;
 
 /**
+ * Guard options for every SUPPLY_READ_CAPABILITY route (vendors, consignments).
+ *
+ * Supplier and incoming-stock data need `drop:read` at FULL visibility: a
+ * masked drop reader (`drop:read:masked`, the Content Manager) reaches every
+ * drop's catalog record but is refused here with 403, as a buyer's
+ * `drop:read:public` already was in the service. docs/authorization/masked-drop-read.md.
+ */
+export const SUPPLY_READ_OPTIONS = { minVisibility: 'FULL' } as const;
+
+/**
  * Reading the chip inventory itself.
  *
  * Strictly more sensitive than a batch header: a tag row carries the UID hash,

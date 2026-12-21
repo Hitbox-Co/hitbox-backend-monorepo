@@ -186,7 +186,7 @@ The main aggregate. One call, many sections.
 | `payments` | `payment-royalty:read` | |
 | `refunds` | `order:read` (counts) | `amount` added only with `payment-royalty:read` |
 | `markets` | `reports-dashboards:read` + order or buyer access | Re-slice of data you can already see |
-| `products` | `drop:read` | Includes an inventory preview (10 products). Artists: see below |
+| `products` | `drop:read` | Includes an inventory preview (10 products). Artists: see below. Masked drop reader (`drop:read:masked`): `total` and `new` only: no per-status counts, no inventory ([masked-drop-read.md](../authorization/masked-drop-read.md)) |
 | `content` | `content-unlock:read` | Artists: no `unlocksThisPeriod` |
 | `artists`, `organizations` | `brand-artist-record:read` | |
 | `operations` | `order:read` | `paymentsNeedingReview` added only with `payment-royalty:read` |
@@ -372,13 +372,13 @@ GET /api/v1/admin/dashboard/demand-signals
 | `/orders` | `order:read` | `{ page, limit, total, items[] }` |
 | `/finance` | `payment-royalty:read` | `{ "data": {...} }` |
 | `/markets` | `reports-dashboards:read` | `{ "data": [...] }` |
-| `/products` | `drop:read` | `{ page, limit, total, items[] }` — `artistId` lists one artist's drops in every status ([artist-admin-api.md 9](../artist/artist-admin-api.md)) |
+| `/products` | `drop:read` | `{ page, limit, total, items[] }`. Rows omit `complianceStatus` for a masked drop reader. `artistId` lists one artist's drops in every status ([artist-admin-api.md 9](../artist/artist-admin-api.md)) |
 | `/release-approvals` | `release-approval:read` | `{ page, limit, total, items[] }` |
 | `/provenance` | `nfc-tag-claim:read` | `{ page, limit, total, summary, items[] }` |
-| `/supply` | `drop:read` | `{ page, limit, total, items[], activeVendors }` |
+| `/supply` | `drop:read` at FULL visibility (masked reader → 403) | `{ page, limit, total, items[], activeVendors }` |
 | `/resale` | `order:read` | `{ page, limit, total, counts, items[] }` |
 | `/activity` | `audit-log:read` | `{ page, limit, total, items[] }` |
-| `/demand-signals` | `drop:read` | `{ "data": [...] }` |
+| `/demand-signals` | `drop:read` at FULL visibility (masked reader → 403) | `{ "data": [...] }` |
 
 #### `/orders` item — fields vary by permission
 
@@ -701,7 +701,7 @@ Built from the **real seeded catalog**, verified against the running service.
 |---|---|
 | `HITBOX_SYSTEM_ADMIN` | everything (16 keys) |
 | `HITBOX_DROP_MANAGER` | summary, products, release-approvals, provenance, markets, media, orders (counts only) |
-| `HITBOX_CONTENT_MANAGER` | summary, content, products (read), media |
+| `HITBOX_CONTENT_MANAGER` | summary, content, products (`total`/`new` only: masked, see [masked-drop-read.md](../authorization/masked-drop-read.md)), media |
 | `HITBOX_ORDER_MANAGER` | summary, users, orders, refunds (counts), markets, operations, provenance |
 | `HITBOX_FINANCE_ADMIN` | summary, orders, finance, payments, refunds (+amounts), markets, operations, paymentGatewayConfig |
 | `HITBOX_SUPPORT` | provenance (case queue), orders (masked) |

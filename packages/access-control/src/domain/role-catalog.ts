@@ -242,14 +242,17 @@ const HITBOX_CONTENT_MANAGER: RoleDefinition = {
     domain: AuthorizationDomain.BUSINESS,
     defaultScopeType: RoleScopeType.GLOBAL,
     description:
-        'Manages exclusive content across every brand. Sees the age-restriction flag masked, unlike the System Admin.',
+        'Manages exclusive content across every brand. Sees the age-restriction flag masked, unlike the System Admin, and drops masked: no sales, stock, supplier or pricing data.',
     permissions: [
         'content-unlock:manage:global',
         'assets-documents-upload:manage:global',
         'age-specific-flag:read:masked',
         'general-location:read:masked',
         'collectible-instance:update:global',
-        'drop:read:global',
+        // Masked, not :global — the catalog record and content without
+        // sales, stock, supplier or pricing data, which content work never
+        // needs. docs/authorization/masked-drop-read.md.
+        'drop:read:masked',
     ],
 };
 

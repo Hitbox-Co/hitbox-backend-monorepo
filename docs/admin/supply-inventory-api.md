@@ -123,7 +123,7 @@ block is omitted from their metrics rollup.
 |---|---|---|---|---|---|---|---|---|
 | **HITBOX_SYSTEM_ADMIN** | ✅ every block | ✅ | ✅ | ✅ all | ✅ | ✅ | ✅ | ✅ |
 | **HITBOX_DROP_MANAGER** | ✅ no chip blocks | ✅ | ❌ | ✅ all | ❌ | ❌ | ❌ | ❌ |
-| **HITBOX_CONTENT_MANAGER** | ❌ | ✅ | ❌ | ✅ all | ❌ | ❌ | ❌ | ❌ |
+| **HITBOX_CONTENT_MANAGER** | ❌ | ❌ masked | ❌ | ❌ masked | ❌ | ❌ | ❌ | ❌ |
 | **HITBOX_ORDER_MANAGER** | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ |
 | **HITBOX_SUPPORT** | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ |
 | **HITBOX_FINANCE_ADMIN** | ⚠️ envelope only | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
@@ -264,7 +264,7 @@ than silently landing in `OTHER`.
 
 ### `GET /api/v1/admin/supply/vendors`
 
-Requires `drop:read` at **GLOBAL** reach.
+Requires `drop:read` at **GLOBAL** reach and **FULL** visibility. A masked drop reader (`drop:read:masked`) gets 403 `AUTHZ_FORBIDDEN`. The same holds for `GET /vendors/:vendorId`.
 
 | Query | Type | Notes |
 |---|---|---|
@@ -343,7 +343,7 @@ record that those consignments arrived.
 
 ### `GET /api/v1/admin/supply/batches`
 
-Requires `drop:read` at operator grade. **Organization-scoped**: a brand sees
+Requires `drop:read` at operator grade and **FULL** visibility. A masked drop reader (`drop:read:masked`) gets 403 `AUTHZ_FORBIDDEN`, as does `GET /batches/:batchId`. **Organization-scoped**: a brand sees
 consignments ordered for their own drops.
 
 | Query | Type | Notes |

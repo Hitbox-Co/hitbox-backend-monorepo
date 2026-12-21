@@ -48,9 +48,9 @@ const canSee = (cap: string) => permissions.includes(cap);
 | Finance | `payment-royalty:read` |
 | Resale | `order:read` |
 | Buyers | `buyer-profile:read` |
-| Products | `drop:read` |
-| Supply | `drop:read` |
-| Demand signals | `drop:read` |
+| Products | `drop:read` (masked reader: rows omit `complianceStatus`) |
+| Supply | `drop:read` at FULL visibility: a masked reader (`drop:read:masked`) gets 403 |
+| Demand signals | `drop:read` at FULL visibility: a masked reader gets 403 |
 | Content | `content-unlock:read` |
 | Media | `assets-documents-upload:read` |
 | Provenance | `nfc-tag-claim:read` or `collectible-instance:read` |
@@ -529,7 +529,7 @@ category/rarity enums became free-form strings, and price moved to per-market
 GET /api/v1/admin/dashboard/supply?vendorId=…&page=1&limit=50
 ```
 
-Requires `drop:read`. Envelope: `{ page, limit, total, activeVendors, items[] }`.
+Requires `drop:read` at FULL visibility: a masked drop reader (`drop:read:masked`) gets 403 `AUTHZ_FORBIDDEN` ([masked-drop-read.md](../authorization/masked-drop-read.md)). Envelope: `{ page, limit, total, activeVendors, items[] }`.
 
 ```json
 {
@@ -560,7 +560,7 @@ Requires `drop:read`. Envelope: `{ page, limit, total, activeVendors, items[] }`
 GET /api/v1/admin/dashboard/demand-signals
 ```
 
-Requires `drop:read`. Envelope: `{ "data": [ … ] }`. Returns the **top 10**
+Requires `drop:read` at FULL visibility: a masked drop reader gets 403 `AUTHZ_FORBIDDEN`. Envelope: `{ "data": [ … ] }`. Returns the **top 10**
 products by wishlist count; there is no pagination and no period filter.
 
 ```json

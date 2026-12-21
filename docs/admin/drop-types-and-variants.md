@@ -159,8 +159,8 @@ Base path `/api/v1/admin/drop-types`.
 
 | Method | Path | Who | What |
 |---|---|---|---|
-| `GET` | `/` | `drop:read` | Active types (add `?includeInactive=true` for all, with archived dimensions/values) |
-| `GET` | `/:code` | `drop:read` | One type, archived parts included, plus `dropCount` |
+| `GET` | `/` | `drop:read` (FULL) | Active types (add `?includeInactive=true` for all, with archived dimensions/values) |
+| `GET` | `/:code` | `drop:read` (FULL) | One type, archived parts included, plus `dropCount` |
 | `POST` | `/` | 🔒 `drop-type:manage` | Create a type, with its dimensions and values |
 | `PATCH` | `/:code` | 🔒 | Name, description, rules, pattern, `isActive`, `variantMode` (only while unused) |
 | `POST` | `/:code/dimensions` | 🔒 | Add a dimension |
@@ -173,7 +173,7 @@ Base path `/api/v1/admin/drop-types`.
 | `POST` | `/:code/dimensions/:dimension/values/:value/restore` | 🔒 | Un-archive it |
 
 🔒 = `drop-type:manage:global`, held **only by `HITBOX_SYSTEM_ADMIN`**.
-Reading needs `drop:read`, like any drop screen.
+Reading needs `drop:read` at **FULL** visibility. A masked drop reader (`drop:read:masked`, the Content Manager) creates no drops and gets 403 `AUTHZ_FORBIDDEN`, as does a buyer's `drop:read:public`. See [masked-drop-read.md](../authorization/masked-drop-read.md).
 
 Every write returns the **whole updated type**, so a screen can re-render from
 the response without a second call.

@@ -191,6 +191,9 @@ export function buildSupplyAccess(principal: SupplyPrincipal): SupplyAccess {
 function operatorGrade(access: ResourceAccess | null): ResourceAccess | null {
     if (!access) return null;
     if (access.visibility === Visibility.PUBLIC) return null;
+    // A masked grant (`drop:read:masked`) reaches catalog records without
+    // supplier or stock data — the route guard refuses it too.
+    if (access.visibility === Visibility.MASKED) return null;
     if (access.scope === ReadScope.OWN) return null;
     return access;
 }

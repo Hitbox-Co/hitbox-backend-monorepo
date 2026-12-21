@@ -284,8 +284,11 @@ export class ProductService {
         },
         access: ProductDetailAccess,
     ): Promise<
-        ProductResponse & {
-            performance: ProductPerformance;
+        Omit<ProductResponse, MaskedProductField> &
+        Partial<Pick<ProductResponse, MaskedProductField>> & {
+            /** Sales/stock figures are absent for a masked reader (`access.commerceVisible`). */
+            performance: Omit<ProductPerformance, MaskedPerformanceField> &
+                Partial<Pick<ProductPerformance, MaskedPerformanceField>>;
             /** Box only: boxes sold, on hold, and left under `totalSupply`. */
             boxes?: { sold: number; held: number; remaining: number };
             skuUnits: {
@@ -316,9 +319,26 @@ export class ProductService {
         ]);
 
         // A box has no units of its own; what it has sold is counted in boxes.
-        const boxes = product.kind === 'GROUP'
+        const boxes = product.kind === 'GROUP' && access.commerceVisible
             ? await this.deps.products.groupBoxesTaken(product.id, new Date())
             : null;
+        if (!access.commerceVisible) {
+            // A masked drop reader (`drop:read:masked`): the catalog record
+            // and units without sales, stock or pricing data. Fields are
+            // omitted, not nulled. totalSupply and skuTotal stay — exclusive
+            // content picks units by serial 1…totalSupply.
+            // docs/authorization/masked-drop-read.md.
+            return {
+                ...omitKeys(this.toResponse(product), MASKED_PRODUCT_FIELDS),
+                performance: omitKeys(performance, MASKED_PERFORMANCE_FIELDS),
+                skuUnits: {
+                    page: input.skuPage,
+                    limit: input.skuLimit,
+                    total: units.total,
+                    items: units.items.map((sku) => toSkuUnit(sku, access)),
+                },
+            };
+        }
         return {
             ...this.toResponse(product),
             performance,
@@ -1670,4 +1690,37 @@ function relationUpdate(
 ): Record<string, unknown> {
     if (id === undefined) return {};
     return { [relation]: id ? { connect: { id } } : { disconnect: true } };
+}
+
+// ── Masked drop read (docs/authorization/masked-drop-read.md) ───────────────
+
+/** Detail fields a masked drop reader never receives: compliance, limits, odds, price. */
+const MASKED_PRODUCT_FIELDS = [
+    'complianceStatus',
+    'purchaseLimit',
+    'oddsDisclosureRef',
+    'price',
+] as const;
+type MaskedProductField = (typeof MASKED_PRODUCT_FIELDS)[number];
+
+/**
+ * Sales and stock figures a masked drop reader never receives. `skuTotal` (and
+ * the claim counts, which follow claim visibility) stay.
+ */
+const MASKED_PERFORMANCE_FIELDS = [
+    'orders',
+    'ordersByStatus',
+    'revenue',
+    'wishlists',
+    'resaleActive',
+    'reservedHeld',
+    'reservedCommitted',
+] as const;
+type MaskedPerformanceField = (typeof MASKED_PERFORMANCE_FIELDS)[number];
+
+/** A copy of `source` without `keys` — absent, not set to undefined or null. */
+function omitKeys<T extends object, K extends keyof T>(source: T, keys: readonly K[]): Omit<T, K> {
+    const copy = { ...source };
+    for (const key of keys) delete copy[key];
+    return copy;
 }

@@ -260,6 +260,12 @@ const DEFINITIONS: Record<string, string> = {
     // ── Drops / products ────────────────────────────────────────────────────
     'drop:read:public': 'Browse published drops.',
     'drop:read:global': 'View any drop, including unpublished.',
+    // Reaches every drop like :global but at MASKED visibility: routes and
+    // fields carrying commerce data (vendors, consignments, demand, drop
+    // types, prices, sales/stock figures) ask for FULL visibility and refuse
+    // or omit for this grant. docs/authorization/masked-drop-read.md.
+    'drop:read:masked':
+        "View any drop's catalog record and content, without sales, stock, supplier or pricing data.",
     'drop:manage:organization': "Create, edit and retire your organization's drops.",
     'drop:manage:global': 'Create, edit and retire any drop on the platform.',
     // Platform-controlled drop settings — today a drop's reward points. NOT
