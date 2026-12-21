@@ -25,6 +25,14 @@ const envSchema = z.object({
     CLERK_WEBHOOK_SIGNING_SECRET: z.string().min(1).optional(),
     CLERK_AUTHORIZED_PARTIES: z.string().optional(),
 
+    // CORS — comma-separated browser origins the API accepts. Unset → the
+    // production origins (hitboxcollectibles.com, console., app.). See
+    // apps/backend/src/cors.ts and docs/cors.md.
+    CORS_ALLOWED_ORIGINS: z.string().optional(),
+    // Literal "true" also allows http://localhost:<port> (development only;
+    // the backend refuses to start with it when NODE_ENV=production).
+    CORS_ALLOW_LOCALHOST: z.string().optional(),
+
     // Redis — backs the distributed rate limiter (and future cache/queue).
     // Optional: when unset the limiter falls back to per-instance memory.
     REDIS_URL: z.string().url().optional(),

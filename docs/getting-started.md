@@ -42,7 +42,14 @@ REDIS_URL=redis://localhost:6379          # or rediss://…@host:port for TLS
 # Rate limit: default 100 requests / 60_000 ms per IP (~1.6 req/sec)
 # RATE_LIMIT_MAX=100
 # RATE_LIMIT_WINDOW_MS=60000
+
+# CORS — browser origins the API accepts (default: the three production
+# origins). Opt in to http://localhost:<port> for a local frontend. See docs/cors.md.
+# CORS_ALLOWED_ORIGINS=https://app.hitboxcollectibles.com
+# CORS_ALLOW_LOCALHOST=true
 ```
+
+> With neither CORS variable set, a frontend on `http://localhost:3000` is refused by the browser. Set `CORS_ALLOW_LOCALHOST=true`. [cors.md](cors.md) explains how to test the allow-list locally.
 
 > The env loader reads **`.env.local` first, then `.env`** (local wins). Either filename works.
 

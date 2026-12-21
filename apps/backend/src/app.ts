@@ -1,9 +1,9 @@
 import express from "express";
 import type { Express, Request, Router } from "express";
-import cors from "cors";
 import helmet from "helmet";
 import morgan from "morgan";
-import { createRateLimiter, errorHandler, isProduction, notFoundHandler } from "@hitbox/shared";
+import { createRateLimiter, env, errorHandler, isProduction, notFoundHandler } from "@hitbox/shared";
+import { createCorsMiddleware, resolveCorsConfig } from "./cors";
 
 export interface AppRouters {
     apiRouter: Router;
@@ -23,11 +23,9 @@ export function createApp({ apiRouter, leadsRouter, webhookRouter }: AppRouters)
     // hop so the rate limiter keys on the real client, not the proxy.
     if (isProduction) app.set("trust proxy", 1);
 
-    app.use(
-        cors({
-            origin: "*",
-        })
-    );
+    // Browser origin allow-list (CORS_ALLOWED_ORIGINS, docs/cors.md). Requests
+    // with no Origin — the Stripe webhook, curl, the mobile app — pass through.
+    app.use(createCorsMiddleware(resolveCorsConfig(env)));
     app.use(helmet());
 
     if (isProduction) {
