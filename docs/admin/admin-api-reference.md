@@ -181,12 +181,12 @@ The main aggregate. One call, many sections.
 |---|---|---|
 | `summary` | — | Projection of the sections below; only contains cards you can see |
 | `users` | `buyer-profile:read` and/or `employee-role-mgmt:read` | Two halves: buyer counts vs. `newAdmins`/`totalAdmins` |
-| `orders` | `order:read` | |
+| `orders` | `order:read` | `order:read:own` (a buyer's own purchases) does not count, here or in any other `order:read` row |
 | `finance` | `payment-royalty:read` | |
 | `payments` | `payment-royalty:read` | |
 | `refunds` | `order:read` (counts) | `amount` added only with `payment-royalty:read` |
 | `markets` | `reports-dashboards:read` + order or buyer access | Re-slice of data you can already see |
-| `products` | `drop:read` | Includes an inventory preview (10 products). Artists: see below. Masked drop reader (`drop:read:masked`): `total` and `new` only: no per-status counts, no inventory ([masked-drop-read.md](../authorization/masked-drop-read.md)) |
+| `products` | `drop:read` | Includes an inventory preview (10 products). Artists: see below. Masked drop reader (`drop:read:masked`): `total` and `new` only: no per-status counts, no inventory ([masked-drop-read.md](../authorization/masked-drop-read.md)). Without an order grant (the Drop Manager), inventory rows are `productId`, `name`, `totalSupply`, `available` only ([drop-sales-visibility.md](../authorization/drop-sales-visibility.md)) |
 | `content` | `content-unlock:read` | Artists: no `unlocksThisPeriod` |
 | `artists`, `organizations` | `brand-artist-record:read` | |
 | `operations` | `order:read` | `paymentsNeedingReview` added only with `payment-royalty:read` |
@@ -700,7 +700,7 @@ Built from the **real seeded catalog**, verified against the running service.
 | Role | Dashboard sections |
 |---|---|
 | `HITBOX_SYSTEM_ADMIN` | everything (16 keys) |
-| `HITBOX_DROP_MANAGER` | summary, products, release-approvals, provenance, markets, media, orders (counts only) |
+| `HITBOX_DROP_MANAGER` | summary, products (no sales figures, see [drop-sales-visibility.md](../authorization/drop-sales-visibility.md)), release-approvals, provenance, media |
 | `HITBOX_CONTENT_MANAGER` | summary, content, products (`total`/`new` only: masked, see [masked-drop-read.md](../authorization/masked-drop-read.md)), media |
 | `HITBOX_ORDER_MANAGER` | summary, users, orders, refunds (counts), markets, operations, provenance |
 | `HITBOX_FINANCE_ADMIN` | summary, orders, finance, payments, refunds (+amounts), markets, operations, paymentGatewayConfig |

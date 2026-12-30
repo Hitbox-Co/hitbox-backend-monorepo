@@ -436,6 +436,12 @@ public and read-only.
 > with 403 `AUTHZ_FORBIDDEN`. See
 > [masked-drop-read.md](../authorization/masked-drop-read.md).
 
+> **Sales figures need an order grant, revenue a payment grant.** The Drop
+> Manager holds neither: `performance` is `skuTotal`, `claimed` and `unclaimed`
+> only, and `boxes` is `remaining` only. A Brand Employee gets everything except
+> `revenue`. The keys are absent, never `null`. See
+> [drop-sales-visibility.md](../authorization/drop-sales-visibility.md).
+
 **The six performance counts are read together in one round trip**, not six
 sequential queries, because they must agree with each other. A page that
 fetches inventory and sales separately can render "500 minted, 620 sold" while

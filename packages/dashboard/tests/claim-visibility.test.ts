@@ -51,10 +51,11 @@ const STAFF: DashboardPrincipal = {
     userId: 'staff-1',
     permissions: [
         'drop:manage:global',
+        'order:read:global',
         'content-unlock:manage:global',
         'collectible-instance:manage:global',
     ],
-    roles: [{ roleId: 'r3', roleName: 'HITBOX_DROP_MANAGER', organizationId: null }],
+    roles: [{ roleId: 'r3', roleName: 'STAFF', organizationId: null }],
 };
 
 const INVENTORY_ROW = {

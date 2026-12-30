@@ -206,7 +206,7 @@ further data filter (`VendorDropAssignment`), not a permission. New resource:
 | Role | Holds | Notes |
 |---|---|---|
 | `HITBOX_SYSTEM_ADMIN` | 29 | Highest business privilege; only role that can create roles or grant globally |
-| `HITBOX_DROP_MANAGER` | 7 | Any brand's drops, nothing outside drops |
+| `HITBOX_DROP_MANAGER` | 7 | Any brand's drops, nothing outside drops; no sales or revenue figures ([drop-sales-visibility.md](drop-sales-visibility.md)) |
 | `HITBOX_CONTENT_MANAGER` | 6 | Exclusive content; age flag **masked**; drops **masked** (`drop:read:masked`: no sales, stock, supplier or pricing data, see [masked-drop-read.md](masked-drop-read.md)) |
 | `HITBOX_ORDER_MANAGER` | 5 | Any order; buyer PII **partially masked** |
 | `HITBOX_FINANCE_ADMIN` | 3 | Reads finance; **cannot** configure gateways or touch the royalty ledger |

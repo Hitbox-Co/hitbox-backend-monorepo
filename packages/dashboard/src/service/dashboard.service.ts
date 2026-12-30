@@ -210,10 +210,18 @@ export class DashboardService {
                 active: products.byStatus.ACTIVE ?? 0,
                 ended: products.byStatus.ENDED ?? 0,
                 archived: products.byStatus.ARCHIVED ?? 0,
+                // Without an order grant (a Drop Manager) a row is supply and
+                // what is left: no sold, reserved, committed or claimed.
+                // docs/authorization/drop-sales-visibility.md.
+                //
                 // An artist is claim-blind: `claimed` and `committed` are
                 // folded into one `sold` figure (committed + claimed), so the
                 // split between them, which is the claim count, never leaves.
-                inventory: claimBlindFor(view, 'drop')
+                inventory: !view.canSeeDropSales
+                    ? inventory.map(({ productId, name, totalSupply, available }) => ({
+                        productId, name, totalSupply, available,
+                    }))
+                    : claimBlindFor(view, 'drop')
                     ? inventory.map((row) => ({
                         productId: row.productId,
                         name: row.name,

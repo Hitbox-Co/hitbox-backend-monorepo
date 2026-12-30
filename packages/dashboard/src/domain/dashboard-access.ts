@@ -1,4 +1,4 @@
-import { AppError, isClaimBlind } from '@hitbox/shared';
+import { AppError, canSeeDropSales, isClaimBlind } from '@hitbox/shared';
 import { DASHBOARD_ERROR_CODES } from '../constants/dashboard.constant';
 
 /**
@@ -133,6 +133,8 @@ export interface DashboardAccess {
     organizationIds: string[] | null;
     /** True when the caller may see money at all. */
     canSeeMoney: boolean;
+    /** True when a drop's sold/reserved figures may appear. docs/authorization/drop-sales-visibility.md. */
+    canSeeDropSales: boolean;
 }
 
 /** The resources the dashboard reads. */
@@ -169,6 +171,11 @@ export function buildAccess(
     for (const resource of DASHBOARD_RESOURCES) {
         access[resource] = resolveAccess(principal, resource);
     }
+    // `order:read:own` is a buyer reading their own purchases, and every
+    // provisioned account holds it. Nothing on this surface is confined to one
+    // buyer, so honouring it here would hand a Drop Manager who also has a
+    // buyer account every order on the platform.
+    if (access.order?.scope === ReadScope.OWN) access.order = null;
 
     // Organizations reachable through the caller's ORG-scoped assignments.
     const grantedOrgIds = [
@@ -202,6 +209,7 @@ export function buildAccess(
         access,
         organizationIds,
         canSeeMoney: access['payment-royalty'] !== null && access['payment-royalty'] !== undefined,
+        canSeeDropSales: canSeeDropSales(principal.permissions),
     };
 }
 

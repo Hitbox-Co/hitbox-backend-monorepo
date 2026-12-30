@@ -21,7 +21,7 @@ Catalog entry: `drop:read:masked`: "View any drop's catalog record and content, 
 
 ## Refused for a masked reader (403 `AUTHZ_FORBIDDEN`)
 
-The Drop Manager and System Admin are unaffected.
+The Drop Manager and System Admin are unaffected. (The Drop Manager's sales figures are governed separately: [drop-sales-visibility.md](drop-sales-visibility.md).)
 
 | Route | Why |
 |---|---|

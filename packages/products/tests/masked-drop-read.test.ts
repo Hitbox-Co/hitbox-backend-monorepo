@@ -172,7 +172,7 @@ function detailService(kind: 'SINGLE' | 'GROUP') {
 
 const input = { id: DROP, skuPage: 1, skuLimit: 50 };
 const contentManager = buildProductDetailAccess(keysFor('content'), 'MASKED');
-const dropManager = buildProductDetailAccess(keysFor('drops'), 'FULL');
+const systemAdmin = buildProductDetailAccess(keysFor('admin'), 'FULL');
 
 const OMITTED_TOP = ['complianceStatus', 'purchaseLimit', 'oddsDisclosureRef', 'price', 'boxes'];
 const OMITTED_PERFORMANCE = [
@@ -198,10 +198,10 @@ describe('GET /admin/products/:id for a masked drop reader', () => {
     });
 });
 
-describe('GET /admin/products/:id for the Drop Manager', () => {
+describe('GET /admin/products/:id for the System Admin', () => {
     it('is unchanged: every field present', async () => {
         const { service } = detailService('GROUP');
-        const detail = await service.getDetail(input, dropManager);
+        const detail = await service.getDetail(input, systemAdmin);
         expect(detail).toMatchObject({
             complianceStatus: 'APPROVED', purchaseLimit: 2, oddsDisclosureRef: 'odds.pdf',
             price: record.price, totalSupply: 100,

@@ -508,7 +508,11 @@ Both in [admin-write-apis.md 3](admin-write-apis.md).
 > `claimed`/`unclaimed`, units have no `claimedStatus`, `ownerId`,
 > `ownerEmail`, `ownerHandle`, `tagLifecycleState` or `lastTapCounter`, and
 > `?claimedStatus=` is a 400 `PRODUCTS_FILTER_NOT_ALLOWED`. Brand admins,
-> brand employees and staff see every field.
+> brand employees and staff see claim status.
+>
+> **Sales figures need an order grant, revenue a payment grant.** A Drop Manager
+> gets neither, and a Brand Employee gets no `revenue`:
+> [drop-sales-visibility.md](../authorization/drop-sales-visibility.md).
 
 > ⚠ **The write routes moved.** `POST`/`PATCH`/`DELETE /api/v1/products`
 > previously sat behind `requireAuth` alone — any signed-in buyer could create

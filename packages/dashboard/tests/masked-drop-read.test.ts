@@ -11,7 +11,8 @@ import type { DashboardPrincipal } from '../src/domain/dashboard-access';
  *   GET /admin/dashboard/products   → rows without complianceStatus
  *   GET /admin/dashboard/demand-signals, /supply → 403
  *
- * The Drop Manager's responses are unchanged.
+ * The Drop Manager keeps the full drop view, less sales figures
+ * (drop-sales-visibility.test.ts).
  */
 
 // Real grants, copied from the seeded role catalog (role-catalog.ts). Every
@@ -118,12 +119,12 @@ describe('GET /admin/dashboard (overview)', () => {
         }
     });
 
-    it('is unchanged for the Drop Manager', async () => {
+    it('keeps the status breakdown and an inventory preview for the Drop Manager', async () => {
         const { service } = build();
         const response = await service.build(DROP_MANAGER, query);
         expect(response.products).toMatchObject({
             total: 3, new: 1, draft: 1, submitted: 1, inReview: 1, approved: 0,
-            inventory: [INVENTORY_ROW],
+            inventory: [{ productId: 'p1', name: 'Neon Drift', totalSupply: 100, available: 58 }],
         });
     });
 });

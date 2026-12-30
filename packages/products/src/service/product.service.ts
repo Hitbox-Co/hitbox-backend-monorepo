@@ -286,11 +286,15 @@ export class ProductService {
     ): Promise<
         Omit<ProductResponse, MaskedProductField> &
         Partial<Pick<ProductResponse, MaskedProductField>> & {
-            /** Sales/stock figures are absent for a masked reader (`access.commerceVisible`). */
+            /**
+             * Sales figures are absent for a masked reader
+             * (`access.commerceVisible`) and for a caller with no order grant
+             * (`access.salesVisible`); `revenue` needs a payment grant.
+             */
             performance: Omit<ProductPerformance, MaskedPerformanceField> &
                 Partial<Pick<ProductPerformance, MaskedPerformanceField>>;
-            /** Box only: boxes sold, on hold, and left under `totalSupply`. */
-            boxes?: { sold: number; held: number; remaining: number };
+            /** Box only: boxes sold, on hold (both need `access.salesVisible`), and left under `totalSupply`. */
+            boxes?: { sold?: number; held?: number; remaining: number };
             skuUnits: {
                 page: number;
                 limit: number;
@@ -339,11 +343,16 @@ export class ProductService {
                 },
             };
         }
+        // Omitted, not nulled. docs/authorization/drop-sales-visibility.md.
+        const hidden: MaskedPerformanceField[] = [
+            ...(access.salesVisible ? [] : SALES_PERFORMANCE_FIELDS),
+            ...(access.revenueVisible ? [] : (['revenue'] as const)),
+        ];
         return {
             ...this.toResponse(product),
-            performance,
+            performance: omitKeys(performance, hidden),
             ...(boxes
-                ? { boxes: { ...boxes, remaining: Math.max(product.totalSupply - boxes.sold - boxes.held, 0) } }
+                ? { boxes: { ...(access.salesVisible ? boxes : {}), remaining: Math.max(product.totalSupply - boxes.sold - boxes.held, 0) } }
                 : {}),
             skuUnits: {
                 page: input.skuPage,
@@ -1707,15 +1716,15 @@ type MaskedProductField = (typeof MASKED_PRODUCT_FIELDS)[number];
  * Sales and stock figures a masked drop reader never receives. `skuTotal` (and
  * the claim counts, which follow claim visibility) stay.
  */
-const MASKED_PERFORMANCE_FIELDS = [
+const SALES_PERFORMANCE_FIELDS = [
     'orders',
     'ordersByStatus',
-    'revenue',
     'wishlists',
     'resaleActive',
     'reservedHeld',
     'reservedCommitted',
 ] as const;
+const MASKED_PERFORMANCE_FIELDS = [...SALES_PERFORMANCE_FIELDS, 'revenue'] as const;
 type MaskedPerformanceField = (typeof MASKED_PERFORMANCE_FIELDS)[number];
 
 /** A copy of `source` without `keys` — absent, not set to undefined or null. */

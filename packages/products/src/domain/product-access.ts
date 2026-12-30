@@ -1,10 +1,10 @@
-import { isClaimBlind } from '@hitbox/shared';
+import { canSeeDropRevenue, canSeeDropSales, isClaimBlind } from '@hitbox/shared';
 
 /**
  * How much of the admin product detail (`GET /admin/products/:id`) the caller
  * may see, decided from their grants alone — never a role name.
  *
- * Two questions are asked:
+ * Four questions are asked:
  *   - May this caller learn whether units are claimed? An artist (any
  *     `brand-artist-record:*:own` grant, no `drop:*:global`) may not
  *     (`isClaimBlind`, @hitbox/shared).
@@ -13,6 +13,9 @@ import { isClaimBlind } from '@hitbox/shared';
  *     (`drop:read:masked`, the Content Manager) gets the catalog record and
  *     content without sales, stock, supplier or pricing data.
  *     docs/authorization/masked-drop-read.md.
+ *   - May this caller see how the drop sells, and what it earned? Running a
+ *     drop is not enough: a Drop Manager holds no order and no payment grant.
+ *     docs/authorization/drop-sales-visibility.md.
  */
 export interface ProductDetailAccess {
     /** False for a claim-blind caller: no claim counts, owners or claim filter. */
@@ -25,6 +28,13 @@ export interface ProductDetailAccess {
      * number 1…totalSupply.
      */
     commerceVisible: boolean;
+    /**
+     * False without an order grant: orders, reservations, resale listings,
+     * wishlists and a box's sold/held counts are omitted.
+     */
+    salesVisible: boolean;
+    /** False without a payment grant: `performance.revenue` is omitted. */
+    revenueVisible: boolean;
 }
 
 /** The caller as the access-control guard describes them; only the keys are read. */
@@ -47,6 +57,8 @@ export function buildProductDetailAccess(
     return {
         claimVisible: !isClaimBlind(permissionKeys, DROP_RESOURCE),
         commerceVisible: matchedVisibility === undefined || matchedVisibility === 'FULL',
+        salesVisible: canSeeDropSales(permissionKeys),
+        revenueVisible: canSeeDropRevenue(permissionKeys),
     };
 }
 
@@ -54,4 +66,6 @@ export function buildProductDetailAccess(
 export const FULL_PRODUCT_DETAIL_ACCESS: ProductDetailAccess = {
     claimVisible: true,
     commerceVisible: true,
+    salesVisible: true,
+    revenueVisible: true,
 };
